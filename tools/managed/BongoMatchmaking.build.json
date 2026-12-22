@@ -1,0 +1,38 @@
+{
+  "files": {
+    "source": {
+      "path": "tools/managed/BongoMatchmaking.cs",
+      "sha256": "fa7fb1459499cf4958814fb3a602f8a909017a7cbf69b443c2ad3f921db89467"
+    },
+    "assembly": {
+      "path": "tools/managed/BongoMatchmaking.dll",
+      "sha256": "6170ece42eb24b0ef6b36368b6506d7fa21edd0505c6c98d0e91f39f36b2fd66"
+    }
+  },
+  "references": [
+    {
+      "path": "<BongoCat_Managed>/mscorlib.dll",
+      "sha256": "597f5b31bf9ec48ee6952548b001bd75145446829dd8f44e7e7c1176b7eee1dc"
+    },
+    {
+      "path": "<BongoCat_Managed>/com.rlabrecque.steamworks.net.dll",
+      "sha256": "fbcc85ef09622d4eb454b1b9c30a3426bba23b4c6f2f9b7187f4378ca4fa07fd"
+    }
+  ],
+  "compiler": {
+    "path": "<NETFX64>/csc.exe",
+    "sha256": "a9429cfeda0e64a6e7a998b9852188ab6a9835082c229f0cf7f9b3bd787f74e9"
+  },
+  "arguments": [
+    "/nologo",
+    "/target:library",
+    "/optimize+",
+    "/langversion:5",
+    "/nostdlib+",
+    "/define:BONGO_STRIPPED_CORELIB",
+    "/out:tools/managed/BongoMatchmaking.dll",
+    "/reference:<BongoCat_Managed>/mscorlib.dll",
+    "/reference:<BongoCat_Managed>/com.rlabrecque.steamworks.net.dll",
+    "tools/managed/BongoMatchmaking.cs"
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "files": {
+    "source": {
+      "path": "tools/managed/BongoExchange.cs",
+      "sha256": "719739036ab395aab1fea457313c4d4a8aec6f3e51f83b8e785deaf41c638be3"
+    },
+    "assembly": {
+      "path": "tools/managed/BongoExchangeV4.dll",
+      "sha256": "a5f1f7ed4ada0426998b27c2edac9499ce91b41de60dc55fd9284ecefe8fe21b"
+    }
+  },
+  "references": [
+    {
+      "path": "<BongoCat_Managed>/mscorlib.dll",
+      "sha256": "10c7cda5415d2ae8b300d59e33fcc8690e8303bfc86656b4bab2a2017a6bcc60"
+    },
+    {
+      "path": "<BongoCat_Managed>/Assembly-CSharp.dll",
+      "sha256": "30badb31a61225bb2379a525a338a71b0aab1815e13debb421ba5c554be84598"
+    },
+    {
+      "path": "<BongoCat_Managed>/UnityEngine.CoreModule.dll",
+      "sha256": "e5e0949b535277367447e3486f8cda859c18a46201b006fff975c5b40628757b"
+    },
+    {
+      "path": "<BongoCat_Managed>/Heathen.Steamworks.dll",
+      "sha256": "a893f401bd083129d56ab44e9974bf83593666bd35598783f2f0df0fb06a0bea"
+    },
+    {
+      "path": "<BongoCat_Managed>/com.rlabrecque.steamworks.net.dll",
+      "sha256": "fbcc85ef09622d4eb454b1b9c30a3426bba23b4c6f2f9b7187f4378ca4fa07fd"
+    }
+  ],
+  "compiler": {
+    "path": "<NETFX64>/csc.exe",
+    "sha256": "a9429cfeda0e64a6e7a998b9852188ab6a9835082c229f0cf7f9b3bd787f74e9"
+  },
+  "arguments": [
+    "/nologo",
+    "/target:library",
+    "/optimize+",
+    "/langversion:5",
+    "/nostdlib+",
+    "/define:BONGO_STRIPPED_CORELIB",
+    "/out:tools/managed/BongoExchangeV4.dll",
+    "/reference:<BongoCat_Managed>/mscorlib.dll",
+    "/reference:<BongoCat_Managed>/Assembly-CSharp.dll",
+    "/reference:<BongoCat_Managed>/UnityEngine.CoreModule.dll",
+    "/reference:<BongoCat_Managed>/Heathen.Steamworks.dll",
+    "/reference:<BongoCat_Managed>/com.rlabrecque.steamworks.net.dll",
+    "tools/managed/BongoExchange.cs"
+  ]
+}

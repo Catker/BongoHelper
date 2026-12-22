@@ -1,0 +1,23 @@
+# Python & test caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Packaged binaries & PyInstaller build intermediates
+dist/
+build/*/work/
+build/v*/*.spec
+build/*.log
+build/v*/*.log
+
+# Local reverse-engineering archive & third-party tools (incl. nested git repos)
+analysis/
+tools/x64dbg/
+tools/ida-pro-mcp/
+tools/x64dbgMCP/
+tools/downloads/
+
+# Machine-specific configs & runtime logs
+.zcode/
+*.log

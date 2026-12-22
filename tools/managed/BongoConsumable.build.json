@@ -1,0 +1,68 @@
+{
+  "files": {
+    "source": {
+      "path": "tools/managed/BongoConsumable.cs",
+      "sha256": "3e4ec6d08e93657bf23e308cafe4de2760a0a662b7c7f29fa005c4c8d320e089"
+    },
+    "assembly": {
+      "path": "tools/managed/BongoConsumable.dll",
+      "sha256": "babcff57f45585e2e6aa2a48d9caa4d7b97492b91dfca44f524c01573048f03e"
+    }
+  },
+  "references": [
+    {
+      "path": "<BongoCat_Managed>/mscorlib.dll",
+      "sha256": "597f5b31bf9ec48ee6952548b001bd75145446829dd8f44e7e7c1176b7eee1dc"
+    },
+    {
+      "path": "<BongoCat_Managed>/Assembly-CSharp.dll",
+      "sha256": "9050f3d5be155ac99996b1f4509a090bfbb019555416bf074b409addd2cc4bbd"
+    },
+    {
+      "path": "<BongoCat_Managed>/UnityEngine.CoreModule.dll",
+      "sha256": "bde76a50c34762a4970dcd5d01ba110e9bcb4a5e87dd4f510a3e5a1aec889d14"
+    },
+    {
+      "path": "<BongoCat_Managed>/UnityEngine.UI.dll",
+      "sha256": "58a4c89e0c9e4db639ff774bb543cc28ffb49ed725ac060e7ea7973589bb6a19"
+    },
+    {
+      "path": "<BongoCat_Managed>/UnityEngine.UIModule.dll",
+      "sha256": "81b39369d5e7332dcb7e108c34541a87d20b2e9d113076dd399718e2345b826a"
+    },
+    {
+      "path": "<BongoCat_Managed>/Unity.TextMeshPro.dll",
+      "sha256": "ecc69d96272fcf0e7f7c87c9784368e00a1259d39e526efb0fd5b039b6abbbba"
+    },
+    {
+      "path": "<BongoCat_Managed>/Heathen.Steamworks.dll",
+      "sha256": "e879d72caf1e12cd76b4eeb84a4d99362a0eb07da3a27ccc11fea486f4dd8fa0"
+    },
+    {
+      "path": "<BongoCat_Managed>/com.rlabrecque.steamworks.net.dll",
+      "sha256": "fbcc85ef09622d4eb454b1b9c30a3426bba23b4c6f2f9b7187f4378ca4fa07fd"
+    }
+  ],
+  "compiler": {
+    "path": "<NETFX64>/csc.exe",
+    "sha256": "a9429cfeda0e64a6e7a998b9852188ab6a9835082c229f0cf7f9b3bd787f74e9"
+  },
+  "arguments": [
+    "/nologo",
+    "/target:library",
+    "/optimize+",
+    "/langversion:5",
+    "/nostdlib+",
+    "/define:BONGO_STRIPPED_CORELIB",
+    "/out:tools/managed/BongoConsumable.dll",
+    "/reference:<BongoCat_Managed>/mscorlib.dll",
+    "/reference:<BongoCat_Managed>/Assembly-CSharp.dll",
+    "/reference:<BongoCat_Managed>/UnityEngine.CoreModule.dll",
+    "/reference:<BongoCat_Managed>/UnityEngine.UI.dll",
+    "/reference:<BongoCat_Managed>/UnityEngine.UIModule.dll",
+    "/reference:<BongoCat_Managed>/Unity.TextMeshPro.dll",
+    "/reference:<BongoCat_Managed>/Heathen.Steamworks.dll",
+    "/reference:<BongoCat_Managed>/com.rlabrecque.steamworks.net.dll",
+    "tools/managed/BongoConsumable.cs"
+  ]
+}
