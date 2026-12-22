@@ -1,0 +1,53 @@
+{
+  "files": {
+    "source": {
+      "path": "tools/managed/BongoPawPass.cs",
+      "sha256": "698a1ca0e06058d8b7a5d6678fbe2f39a72409a5f3bee171554410f10404f3b0"
+    },
+    "assembly": {
+      "path": "tools/managed/BongoPawPass.dll",
+      "sha256": "68669bf3fe124dacd89100308dd8006827f1d80836984b2aa2efd385dfd1f6af"
+    }
+  },
+  "references": [
+    {
+      "path": "<BongoCat_Managed>/mscorlib.dll",
+      "sha256": "597f5b31bf9ec48ee6952548b001bd75145446829dd8f44e7e7c1176b7eee1dc"
+    },
+    {
+      "path": "<BongoCat_Managed>/Assembly-CSharp.dll",
+      "sha256": "9050f3d5be155ac99996b1f4509a090bfbb019555416bf074b409addd2cc4bbd"
+    },
+    {
+      "path": "<BongoCat_Managed>/UnityEngine.CoreModule.dll",
+      "sha256": "bde76a50c34762a4970dcd5d01ba110e9bcb4a5e87dd4f510a3e5a1aec889d14"
+    },
+    {
+      "path": "<BongoCat_Managed>/Heathen.Steamworks.dll",
+      "sha256": "e879d72caf1e12cd76b4eeb84a4d99362a0eb07da3a27ccc11fea486f4dd8fa0"
+    },
+    {
+      "path": "<BongoCat_Managed>/com.rlabrecque.steamworks.net.dll",
+      "sha256": "fbcc85ef09622d4eb454b1b9c30a3426bba23b4c6f2f9b7187f4378ca4fa07fd"
+    }
+  ],
+  "compiler": {
+    "path": "<NETFX64>/csc.exe",
+    "sha256": "a9429cfeda0e64a6e7a998b9852188ab6a9835082c229f0cf7f9b3bd787f74e9"
+  },
+  "arguments": [
+    "/nologo",
+    "/target:library",
+    "/optimize+",
+    "/langversion:5",
+    "/nostdlib+",
+    "/define:BONGO_STRIPPED_CORELIB",
+    "/out:tools/managed/BongoPawPass.dll",
+    "/reference:<BongoCat_Managed>/mscorlib.dll",
+    "/reference:<BongoCat_Managed>/Assembly-CSharp.dll",
+    "/reference:<BongoCat_Managed>/UnityEngine.CoreModule.dll",
+    "/reference:<BongoCat_Managed>/Heathen.Steamworks.dll",
+    "/reference:<BongoCat_Managed>/com.rlabrecque.steamworks.net.dll",
+    "tools/managed/BongoPawPass.cs"
+  ]
+}

@@ -1,4 +1,4 @@
-"""Verify packaged v1.3.1 executables, companions, versions, and published checksums without game access."""
+"""Verify packaged v1.4.0 executables, companions, versions, and published checksums without game access."""
 import argparse
 import hashlib
 import json
@@ -34,7 +34,7 @@ def verify_package(entry):
     modules = ["bongo_core", "bongo_engine", "bongo_steam", "bongo_open",
                "bongo_pipe", "bongo_proc", "bongo_timing", "bongo_version",
                "bongo_matchmaking", "bongo_exchange", "bongo_arrange", "bongo_chat",
-               "bongo_consumable"]
+               "bongo_consumable", "bongo_pawpass"]
     if entry == "bongo_gui":
         modules.extend(("bongo_tokens", "bongo_log"))
     for name in modules + [entry]:
@@ -48,7 +48,8 @@ def verify_package(entry):
             ("BongoExchangeV5", "BongoExchange.cs"),
             ("BongoArrange", "BongoArrange.cs"),
             ("BongoChat", "BongoChat.cs"),
-            ("BongoConsumable", "BongoConsumable.cs")):
+            ("BongoConsumable", "BongoConsumable.cs"),
+            ("BongoPawPass", "BongoPawPass.cs")):
         companions = [name for name in archive.toc
                       if name.replace("\\", "/") == "managed/" + module + ".dll"]
         assert len(companions) == 1, module + " companion missing"

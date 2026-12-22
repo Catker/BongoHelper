@@ -41,6 +41,7 @@ from bongo_consumable import (
     ManagedConsumable,
     consumable_label,
 )
+from bongo_pawpass import ManagedPawPass, parse_season_window
 
 MONO_DIR = None  # kept for the analysis probes; the client reads exports from the live process
 PIPE_PATH = r"\\.\pipe\BongoCatxTheFarmerWasReplaced"
@@ -136,6 +137,8 @@ class Bridge:
         self._chat = None
         self._consumable = None
         self._consumable_catalog_cache = None
+        self._pawpass = None
+        self._pawpass_catalog_cache = None
 
     # -- lifecycle ------------------------------------------------------
     def attach(self) -> bool:
@@ -222,6 +225,10 @@ class Bridge:
                 except Exception as exc:
                     error = error or exc
                 try:
+                    self.stop_pawpass()
+                except Exception as exc:
+                    error = error or exc
+                try:
                     self.restore_cooldown()
                 except Exception as exc:
                     error = error or exc
@@ -262,6 +269,8 @@ class Bridge:
             self._chat = None
             self._consumable = None
             self._consumable_catalog_cache = None
+            self._pawpass = None
+            self._pawpass_catalog_cache = None
             self._forget_trampolines()
         if error:
             raise error
@@ -1064,6 +1073,249 @@ class Bridge:
         if self._consumable is not None:
             return self._consumable.shutdown()
         return False
+
+    def pawpass_loaded(self) -> bool:
+        return self._pawpass is not None and self._pawpass.handles is not None
+
+    def configure_pawpass(self, *, enabled: bool) -> dict:
+        if not enabled and self._pawpass is None:
+            return {"loaded": False, "watcher_running": False, "needs_sync": False}
+        if self._pawpass is None:
+            self._pawpass = ManagedPawPass(self.proc, self.mono)
+        return self._pawpass.configure(enabled=enabled)
+
+    def arm_pawpass_sync(self) -> bool:
+        if (not self._shop_installed
+                or self.proc.read_u64(self._marker + M_ACTIVE)
+                or self.proc.read_u64(self._marker + M_ARMED)):
+            return False
+        if self._pawpass is None:
+            self._pawpass = ManagedPawPass(self.proc, self.mono)
+        method, instance = self._pawpass.request_sync()
+        return self._arm_call(method, instance)
+
+    def request_pawpass_claim(self) -> int:
+        if self._pawpass is None:
+            self._pawpass = ManagedPawPass(self.proc, self.mono)
+        return self._pawpass.request_claim()
+
+    def request_pawpass_refresh(self) -> int:
+        if self._pawpass is None:
+            self._pawpass = ManagedPawPass(self.proc, self.mono)
+        return self._pawpass.request_refresh()
+
+    def pawpass_state(self) -> dict:
+        if self._pawpass is None:
+            self._pawpass = ManagedPawPass(self.proc, self.mono)
+        return self._pawpass.snapshot()
+
+    def stop_pawpass(self) -> bool:
+        if self._pawpass is not None:
+            return self._pawpass.shutdown()
+        return False
+
+    def _read_managed_list_ptrs(self, list_obj: int, cache_key: str) -> list[int]:
+        if not list_obj:
+            return []
+        members = self._inventory_layout(cache_key, [
+            {"key": key, "kind": "field", "object": list_obj, "field": field}
+            for key, field in (("items", "_items"), ("size", "_size"), ("version", "_version"))
+        ])
+        version = struct.unpack("<i", self.proc.read(list_obj + members["version"]["offset"], 4))[0]
+        size = struct.unpack("<i", self.proc.read(list_obj + members["size"]["offset"], 4))[0]
+        if not 0 <= size <= 5000:
+            raise OSError("managed list size invalid")
+        if not size:
+            return []
+        array = self.proc.read_u64(list_obj + members["items"]["offset"])
+        if not array or not size <= self.proc.read_u64(array + 0x18) <= 5000:
+            raise OSError("managed list backing array invalid")
+        ptrs = list(struct.unpack(f"<{size}Q", self.proc.read(array + 0x20, size * 8)))
+        if (struct.unpack("<i", self.proc.read(list_obj + members["version"]["offset"], 4))[0] != version
+                or self.proc.read_u64(list_obj + members["items"]["offset"]) != array):
+            raise OSError("managed list changed while reading")
+        return ptrs
+
+    def _discover_pawpass_catalog(self, manager: int, layout: dict) -> list[dict]:
+        passes_list = self.proc.read_u64(manager + layout["passes"]["offset"])
+        if not passes_list:
+            return []
+        members = self._inventory_layout("pawpass_list", [
+            {"key": key, "kind": "field", "object": passes_list, "field": field}
+            for key, field in (("items", "_items"), ("size", "_size"), ("version", "_version"))
+        ])
+        size = struct.unpack("<i", self.proc.read(passes_list + members["size"]["offset"], 4))[0]
+        if not 0 <= size <= 200:
+            return []
+        version = struct.unpack("<i", self.proc.read(passes_list + members["version"]["offset"], 4))[0]
+        array = self.proc.read_u64(passes_list + members["items"]["offset"])
+        if not array or not size <= self.proc.read_u64(array + 0x18) <= 200:
+            return []
+
+        cache_key = (manager, passes_list, array, size, version)
+        cached = self._pawpass_catalog_cache
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
+
+        pass_ptrs = (struct.unpack(f"<{size}Q", self.proc.read(array + 0x20, size * 8))
+                     if size else ())
+        id_off = layout["item_id"]["offset"]
+        tok_off = layout["claim_token"]["offset"]
+        catalog = []
+        for obj in pass_ptrs:
+            if not obj:
+                continue
+            token = self.proc.read_u64(obj + layout["pass_token"]["offset"])
+            free_key = self.proc.read_u64(obj + layout["free_key"]["offset"])
+            prem_key = self.proc.read_u64(obj + layout["prem_key"]["offset"])
+            unlock = self.proc.read_u64(obj + layout["unlock"]["offset"])
+            if not (token and free_key and prem_key and unlock):
+                continue
+            free_id = struct.unpack("<i", self.proc.read(free_key + id_off, 4))[0]
+            prem_id = struct.unpack("<i", self.proc.read(prem_key + id_off, 4))[0]
+            code = self._read_managed_string(self.proc.read_u64(obj + layout["code"]["offset"]))
+            start_date = self._read_managed_string(self.proc.read_u64(obj + layout["start"]["offset"]))
+            end_date = self._read_managed_string(self.proc.read_u64(obj + layout["end"]["offset"]))
+            tpm = struct.unpack("<i", self.proc.read(obj + layout["tpm"]["offset"], 4))[0]
+            free_ms = self._read_managed_list_ptrs(
+                self.proc.read_u64(obj + layout["free_ms"]["offset"]), "pawpass_ms_list")
+            prem_ms = self._read_managed_list_ptrs(
+                self.proc.read_u64(obj + layout["prem_ms"]["offset"]), "pawpass_ms_list")
+            free_ids = []
+            for ms in free_ms:
+                ct = self.proc.read_u64(ms + tok_off) if ms else 0
+                free_ids.append(struct.unpack("<i", self.proc.read(ct + id_off, 4))[0] if ct else 0)
+            prem_ids = []
+            for ms in prem_ms:
+                ct = self.proc.read_u64(ms + tok_off) if ms else 0
+                prem_ids.append(struct.unpack("<i", self.proc.read(ct + id_off, 4))[0] if ct else 0)
+            catalog.append({
+                "obj": obj,
+                "season": code,
+                "start_date": start_date,
+                "end_date": end_date,
+                "taps_per_milestone": max(0, tpm),
+                "total_milestones": len(free_ids),
+                "total_taps": max(0, tpm) * len(free_ids),
+                "free_key_id": free_id,
+                "prem_key_id": prem_id,
+                "free_token_ids": tuple(free_ids),
+                "prem_token_ids": tuple(prem_ids),
+            })
+
+        if (struct.unpack("<i", self.proc.read(passes_list + members["version"]["offset"], 4))[0] != version
+                or self.proc.read_u64(passes_list + members["items"]["offset"]) != array):
+            raise OSError("pawpass catalog changed while reading")
+
+        self._pawpass_catalog_cache = (cache_key, catalog)
+        return catalog
+
+    def pawpass_passive_summary(self) -> list[dict]:
+        """Read PawPass seasons & unclaimed counts passively without loading any DLL."""
+        owner = self._inventory_ready()
+        layout = self._inventory_layout("pawpass_passive", [
+            {"key": "instance", "kind": "field", "namespace": "BongoCat.PawPass",
+             "class": "PawPassManager", "field": "Instance", "static": True},
+            {"key": "init", "kind": "field", "namespace": "BongoCat.PawPass",
+             "class": "PawPassManager", "field": "IsInitialized"},
+            {"key": "passes", "kind": "field", "namespace": "BongoCat.PawPass",
+             "class": "PawPassManager", "field": "_passes"},
+            {"key": "active", "kind": "field", "namespace": "BongoCat.PawPass",
+             "class": "PawPassManager", "field": "ActivePass"},
+            {"key": "code", "kind": "field", "namespace": "BongoCat.PawPass",
+             "class": "PawPassEntity", "field": "SeasonCode"},
+            {"key": "start", "kind": "field", "namespace": "BongoCat.PawPass",
+             "class": "PawPassEntity", "field": "StartDate"},
+            {"key": "end", "kind": "field", "namespace": "BongoCat.PawPass",
+             "class": "PawPassEntity", "field": "EndDate"},
+            {"key": "tpm", "kind": "field", "namespace": "BongoCat.PawPass",
+             "class": "PawPassEntity", "field": "RequiredTapsPerMilestone"},
+            {"key": "pass_token", "kind": "field", "namespace": "BongoCat.PawPass",
+             "class": "PawPassEntity", "field": "PassToken"},
+            {"key": "free_key", "kind": "field", "namespace": "BongoCat.PawPass",
+             "class": "PawPassEntity", "field": "FreeKey"},
+            {"key": "prem_key", "kind": "field", "namespace": "BongoCat.PawPass",
+             "class": "PawPassEntity", "field": "PremiumKey"},
+            {"key": "unlock", "kind": "field", "namespace": "BongoCat.PawPass",
+             "class": "PawPassEntity", "field": "PremiumUnlockExchange"},
+            {"key": "free_ms", "kind": "field", "namespace": "BongoCat.PawPass",
+             "class": "PawPassEntity", "field": "FreePassMilestones"},
+            {"key": "prem_ms", "kind": "field", "namespace": "BongoCat.PawPass",
+             "class": "PawPassEntity", "field": "PremiumPassMilestones"},
+            {"key": "claim_token", "kind": "field", "namespace": "BongoCat.PawPass",
+             "class": "PawPassMilestone", "field": "ClaimToken"},
+            {"key": "item_id", "kind": "field", "namespace": "BongoCat.SteamJsonParser",
+             "class": "SteamItemBase", "field": "Id"},
+        ])
+        inst_field = layout["instance"]
+        if not inst_field["static_data"]:
+            raise OSError("pawpass manager is not initialized")
+        slot = inst_field["static_data"] + inst_field["offset"]
+        manager = self.proc.read_u64(slot)
+        if not manager or not self.proc.read(manager + layout["init"]["offset"], 1)[0]:
+            raise OSError("pawpass manager is not initialized")
+
+        active_ptr = self.proc.read_u64(manager + layout["active"]["offset"])
+        catalog = self._discover_pawpass_catalog(manager, layout)
+        wanted_ids: set[int] = set()
+        for row in catalog:
+            if row["free_key_id"] > 0:
+                wanted_ids.add(row["free_key_id"])
+            if row["prem_key_id"] > 0:
+                wanted_ids.add(row["prem_key_id"])
+            for tid in row["free_token_ids"]:
+                if tid > 0:
+                    wanted_ids.add(tid)
+            for tid in row["prem_token_ids"]:
+                if tid > 0:
+                    wanted_ids.add(tid)
+
+        quantities = self._inventory_quantities(tuple(wanted_ids)) if wanted_ids else {}
+        if self._inventory_ready() != owner or self.proc.read_u64(slot) != manager:
+            raise OSError("pawpass state changed while reading")
+
+        out = []
+        for row in catalog:
+            has_started, is_past = parse_season_window(row["start_date"], row["end_date"])
+            has_free = quantities.get(row["free_key_id"], 0) > 0
+            has_prem = quantities.get(row["prem_key_id"], 0) > 0
+            total_ms = row["total_milestones"]
+            free_unclaimed = (
+                sum(1 for tid in row["free_token_ids"] if tid > 0 and quantities.get(tid, 0) > 0)
+                if has_free else 0
+            )
+            prem_unclaimed = (
+                sum(1 for tid in row["prem_token_ids"] if tid > 0 and quantities.get(tid, 0) > 0)
+                if has_prem else 0
+            )
+            eligible_total = (total_ms if has_free else 0) + (total_ms if has_prem else 0)
+            eligible_unclaimed = free_unclaimed + prem_unclaimed
+            out.append({
+                "season": row["season"],
+                "start_date": row["start_date"],
+                "end_date": row["end_date"],
+                "has_started": has_started,
+                "is_past": is_past,
+                "has_free": has_free,
+                "has_premium": has_prem,
+                "is_joined": has_free or has_prem,
+                "is_active": row["obj"] == active_ptr,
+                "can_be_active": False,
+                "taps": None,
+                "total_taps": row["total_taps"],
+                "taps_per_milestone": row["taps_per_milestone"],
+                "total_milestones": total_ms,
+                "eligible_total": eligible_total,
+                "eligible_claimed": max(0, eligible_total - eligible_unclaimed),
+                "eligible_claimable": 0,
+                "eligible_locked": 0,
+                "taps_needed_next": 0,
+                "taps_needed_all": 0,
+                "free_unclaimed": free_unclaimed,
+                "premium_unclaimed": prem_unclaimed,
+                "eligible_unclaimed": eligible_unclaimed,
+            })
+        return out
 
     # -- lobby controls and independent global search -------------------
     def _lobby_handles(self):

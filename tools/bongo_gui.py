@@ -58,6 +58,22 @@ from bongo_exchange import IDLE, PENDING, SUCCESS, BLOCKED, FAILED, UNKNOWN
 from bongo_log import RuntimeLog
 from bongo_matchmaking import POOL_TTL, RoomPicker
 from bongo_open import DISPATCH_TIMEOUT, IDLE_GRACE, WAIT_NOTICE_AFTER, open_outcome
+from bongo_pawpass import (
+    BLOCKED as PAWPASS_BLOCKED,
+    CLAIMED as PAWPASS_CLAIMED,
+    FAILED as PAWPASS_FAILED,
+    MODE_LABELS as PAWPASS_MODE_LABELS,
+    MODE_PETS as PAWPASS_MODE_PETS,
+    MODE_TAPS as PAWPASS_MODE_TAPS,
+    MODES as PAWPASS_MODES,
+    PENDING as PAWPASS_PENDING,
+    UNKNOWN as PAWPASS_UNKNOWN,
+    format_reward_log as format_pawpass_reward_log,
+    normalize_mode as normalize_pawpass_mode,
+    plan_pawpass,
+    season_label as pawpass_season_label,
+    track_label as pawpass_track_label,
+)
 from bongo_pipe import TapPipe
 from bongo_proc import find_pid
 from bongo_timing import TapRhythm, chest_name, wait_text
@@ -122,6 +138,16 @@ CONSUMABLE_POLL_INTERVAL = 0.5
 CONSUMABLE_INVENTORY_INTERVAL = 1.0
 CONSUMABLE_RETRY_INTERVAL = 10.0
 CONSUMABLE_SYNC_TIMEOUT = 10.0
+PAWPASS_POLL_FAST = 0.15
+PAWPASS_POLL_ACTIVE = 0.5
+PAWPASS_POLL_TAPS = 1.5
+PAWPASS_POLL_IDLE = 5.0
+PAWPASS_PASSIVE_INTERVAL = 2.0
+PAWPASS_RETRY_INTERVAL = 10.0
+PAWPASS_SYNC_TIMEOUT = 10.0
+PAWPASS_CLAIM_TIMEOUT = 40.0
+PAWPASS_REFRESH_TIMEOUT = 8.0
+PAWPASS_CLAIM_COOLDOWN = 0.35
 
 
 def friendly_error(err: str) -> str:
@@ -142,6 +168,8 @@ def friendly_error(err: str) -> str:
         return "缺少房间聊天监听组件，请重新下载完整版本"
     if "consumable lock module is missing" in low:
         return "缺少消耗品锁定组件，请重新下载完整版本"
+    if "pawpass module is missing" in low:
+        return "缺少 PawPass 自动解锁组件，请重新下载完整版本"
     if "steam global room search failed" in low:
         return "Steam 房间搜索失败，稍后自动重试"
     if text.startswith("attach failed:"):
@@ -233,7 +261,8 @@ class Worker(threading.Thread):
                      "simulate": False, "hunt": False, "hunt_auto_pets": False,
                      "hunt_pets_amount": 100000, "exchange": False, "arrange": False,
                      "consumable_lock": False, "consumable_lock_all": False,
-                     "consumable_locked_ids": DEFAULT_LOCKED_IDS}
+                     "consumable_locked_ids": DEFAULT_LOCKED_IDS,
+                     "pawpass": False, "pawpass_mode": PAWPASS_MODE_PETS}
         self.rhythm = TapRhythm()
         self.next_tap = 0.0
         self.next_poll = 0.0
@@ -349,6 +378,29 @@ class Worker(threading.Thread):
         self._consumable_identity = None
         self._consumable_logged_items = set()
         self._consumable_last_emit = None
+        self._pawpass_dirty = False
+        self._pawpass_sync_req = None
+        self._pawpass_last_poll = -float("inf")
+        self._pawpass_passive_read_at = -float("inf")
+        self._pawpass_retry_at = 0.0
+        self._pawpass_claim_cooldown_until = 0.0
+        self._pawpass_error_noted = False
+        self._pawpass_passes = []
+        self._pawpass_ready = False
+        self._pawpass_identity = None
+        self._pawpass_claimed_totals = {}
+        self._pawpass_claimed_session = 0
+        self._pawpass_claim_req = None
+        self._pawpass_refresh_req = None
+        self._pawpass_pets_gen = 0
+        self._pawpass_pets_blocked = False
+        self._pawpass_pets_block_reason = ""
+        self._pawpass_pets_cooldown_until = 0.0
+        self._pawpass_forced_taps = False
+        self._pawpass_taps_user_paused = False
+        self._pawpass_status_key = None
+        self._pawpass_last_action = ""
+        self._pawpass_last_emit = None
 
     def emit(self, kind, **payload):
         self.events.put({"kind": kind, **payload})
@@ -797,6 +849,18 @@ class Worker(threading.Thread):
                         self._hunt_pets_gen += 1
             elif reason in ("timeout", "not_ready"):
                 self.hunt_pets_cooldown_until = now + HUNT_RETRY
+        elif source == "pawpass":
+            if outcome == "confirmed":
+                self._pawpass_pets_cooldown_until = 0.0
+                self._pawpass_request_post_topup_refresh(request)
+            elif reason == "limit":
+                self._pawpass_pets_blocked = True
+                self._pawpass_pets_block_reason = "Pets 累计获取已接近上限，可切换为「联动自动点击」模式继续"
+            elif reason in ("timeout", "not_ready"):
+                self._pawpass_pets_cooldown_until = now + PAWPASS_RETRY_INTERVAL
+            elif outcome == "unknown":
+                self._pawpass_pets_blocked = True
+                self._pawpass_pets_block_reason = "补点击结果未确认，已暂停 Pets 补齐，请核对余额或切换为「联动自动点击」"
         if outcome == "unknown":
             with self.lock:
                 if self.opts["hunt_auto_pets"]:
@@ -844,11 +908,22 @@ class Worker(threading.Thread):
                     self._finish_pets("rejected", "当前房间已变化，已取消自动补 Pets",
                                       reason="cancelled")
                     return
+            elif source == "pawpass":
+                with self.lock:
+                    keep = (self.opts["pawpass"]
+                            and self.opts["pawpass_mode"] == PAWPASS_MODE_PETS
+                            and request.get("gen") == self._pawpass_pets_gen
+                            and not self._pawpass_pets_blocked)
+                if not keep:
+                    self._finish_pets("rejected", "已取消 PawPass 自动补点击",
+                                      reason="cancelled")
+                    return
             if now - request["created"] >= PETS_QUEUE_TIMEOUT:
                 self._finish_pets("rejected", "增加失败：等待游戏超时", reason="timeout")
                 return
             if (self.open_pending or self.gift_pending or self.hunt_action
                     or self.exchange_pending or self._exchange_reconcile
+                    or self._pawpass_claim_req is not None
                     or not self.pipe.ready
                     or any(s.get("opening") or s.get("waiting_for_server")
                            for s in st["shops"])):
@@ -915,6 +990,15 @@ class Worker(threading.Thread):
                         "rejected", f"增加失败：已接近上限，最多还能加 {max(0, remaining):,}",
                         reason="limit")
                     return
+            elif source == "pawpass":
+                min_needed = max(1, int(request.get("min_needed", 1) or 1))
+                if remaining < min_needed:
+                    self._finish_pets(
+                        "rejected",
+                        f"PawPass 补点击失败：Pets 累计获取已接近上限，最多还能加 {max(0, remaining):,}",
+                        reason="limit")
+                    return
+                request["amount"] = min(request["amount"], remaining)
             elif request["amount"] > remaining:
                 self._finish_pets(
                     "rejected", f"增加失败：已接近上限，最多还能加 {max(0, remaining):,}",
@@ -939,6 +1023,11 @@ class Worker(threading.Thread):
                             and bool(selected)
                             and (not target_costs
                                  or any(sid in selected for sid, _ in target_costs)))
+                elif source == "pawpass":
+                    keep = (self.opts["pawpass"]
+                            and self.opts["pawpass_mode"] == PAWPASS_MODE_PETS
+                            and request.get("gen") == self._pawpass_pets_gen
+                            and not self._pawpass_pets_blocked)
                 else:
                     keep = True
                 if not keep or self.stop_flag.is_set() or self._pets_request is not request:
@@ -949,6 +1038,8 @@ class Worker(threading.Thread):
             if cancel_queued:
                 if source == "hunt" and not self.stop_flag.is_set():
                     self._finish_pets("rejected", "已取消自动补 Pets", reason="cancelled")
+                elif source == "pawpass" and not self.stop_flag.is_set():
+                    self._finish_pets("rejected", "已取消 PawPass 自动补点击", reason="cancelled")
                 return
             accepted = self.pipe.send(request["amount"])
             if not accepted:
@@ -957,7 +1048,10 @@ class Worker(threading.Thread):
             else:
                 self.emit("pets", busy=True,
                           text=("赛博活佛已发送自动补 Pets，正在确认余额…"
-                                if source == "hunt" else "已发送，正在确认余额…"),
+                                if source == "hunt"
+                                else "PawPass 已发送补点击请求，正在确认…"
+                                if source == "pawpass"
+                                else "已发送，正在确认余额…"),
                           level="muted")
             return
         before = request["before"]
@@ -967,7 +1061,9 @@ class Worker(threading.Thread):
         gained = wallet["gained"] - before["gained"]
         if (gained == request["amount"] and wallet["spent"] == before["spent"]
                 and wallet["balance"] - before["balance"] == request["amount"]):
-            prefix = "赛博活佛：Pets 已自动增加" if source == "hunt" else "Pets 已增加"
+            prefix = ("赛博活佛：Pets 已自动增加" if source == "hunt"
+                      else "PawPass：已通过 Pets 增额补齐点击" if source == "pawpass"
+                      else "Pets 已增加")
             self._finish_pets(
                 "confirmed", f"{prefix} +{request['amount']:,}"
                 f"（{before['balance']:,} → {wallet['balance']:,}）",
@@ -981,6 +1077,7 @@ class Worker(threading.Thread):
 
     def set_opt(self, **kw):
         rejected_exchange = False
+        paused_pawpass_taps = False
         with self.lock:
             if kw.get("exchange") and (
                     self._exchange_health_active or self._exchange_warning_at is not None):
@@ -997,6 +1094,14 @@ class Worker(threading.Thread):
                 self.restore_pending = not kw["no_cooldown"]
                 self.restore_retry_at = 0.0
                 self.last_pin = -float("inf")
+            if "taps" in kw:
+                new_taps = bool(kw["taps"])
+                if not new_taps and self._pawpass_forced_taps:
+                    self._pawpass_forced_taps = False
+                    self._pawpass_taps_user_paused = True
+                    paused_pawpass_taps = True
+                elif new_taps:
+                    self._pawpass_taps_user_paused = False
             prev_hunt = self.opts["hunt"]
             prev_auto = self.opts["hunt_auto_pets"]
             prev_amount = self.opts["hunt_pets_amount"]
@@ -1018,6 +1123,10 @@ class Worker(threading.Thread):
                 self._emit_teammates_locked()
         if rejected_exchange:
             self.emit("opts", exchange=False)
+        if paused_pawpass_taps:
+            self.emit("log",
+                      text="PawPass：检测到手动关闭自动点击，暂停自动补点（重新开启自动点击或切换为 Pets 增额补齐后继续）",
+                      level="warn")
 
     def toggle_gift_all(self) -> bool:
         """Atomically flip whole-team gifting so rapid clicks cannot leave it stuck on."""
@@ -1570,6 +1679,38 @@ class Worker(threading.Thread):
         self._consumable_last_emit = None
         self.emit("consumable", active=False, watcher_running=False, hooked=0,
                   protected=0, inventory_ready=False, live=False, error="", items=[])
+        released_pawpass_taps = False
+        with self.lock:
+            self._pawpass_sync_req = None
+            self._pawpass_dirty = bool(self.opts.get("pawpass"))
+            self._pawpass_pets_gen += 1
+            if self._pawpass_forced_taps:
+                self._pawpass_forced_taps = False
+                self.opts["taps"] = False
+                released_pawpass_taps = True
+            self._pawpass_taps_user_paused = False
+            pawpass_mode = self.opts.get("pawpass_mode", PAWPASS_MODE_PETS)
+        self._pawpass_last_poll = -float("inf")
+        self._pawpass_passive_read_at = -float("inf")
+        self._pawpass_retry_at = 0.0
+        self._pawpass_claim_cooldown_until = 0.0
+        self._pawpass_error_noted = False
+        self._pawpass_passes = []
+        self._pawpass_ready = False
+        self._pawpass_identity = None
+        self._pawpass_claim_req = None
+        self._pawpass_refresh_req = None
+        self._pawpass_pets_blocked = False
+        self._pawpass_pets_block_reason = ""
+        self._pawpass_pets_cooldown_until = 0.0
+        self._pawpass_status_key = None
+        self._pawpass_last_action = ""
+        self._pawpass_last_emit = None
+        if released_pawpass_taps:
+            self.emit("opts", taps=False)
+        self.emit("pawpass", active=False, mode=pawpass_mode, watcher_running=False,
+                  ready=False, live=False, claiming=False, claimed_session=self._pawpass_claimed_session,
+                  action="", status_text="", status_level="muted", error="", passes=[])
         self._finish_pets(
             "unknown" if submitted else "rejected",
             "未确认到账：连接已断开，请核对余额"
@@ -1689,7 +1830,9 @@ class Worker(threading.Thread):
                             and self._arrange_request["phase"] == "dispatched")
             consumable_fast = (self._consumable_sync_req is not None
                                and self._consumable_sync_req["phase"] == "dispatched")
-            fast_wait = arrange_fast or consumable_fast
+            pawpass_fast = (self._pawpass_sync_req is not None
+                            and self._pawpass_sync_req["phase"] == "dispatched")
+            fast_wait = arrange_fast or consumable_fast or pawpass_fast
             skip_tap = skip_tap or self._pets_request is not None or fast_wait
         now = time.monotonic()
         settings = (opts["taps"], opts["rate"], opts["simulate"])
@@ -1728,11 +1871,16 @@ class Worker(threading.Thread):
                                or self._arrange_auto_sync is not None)
             consumable_pending = (self._consumable_dirty
                                   or self._consumable_sync_req is not None)
+            pawpass_pending = (self._pawpass_dirty
+                               or self._pawpass_sync_req is not None
+                               or self._pawpass_claim_req is not None
+                               or self._pawpass_refresh_req is not None)
             restore_due = (self.restore_pending and not opts["no_cooldown"]
                            and time.monotonic() >= self.restore_retry_at)
         settings = (opts["taps"], opts["rate"], opts["simulate"])
         if (opts["simulate"] and self.bridge.attached and settings == self._tap_settings
                 and not pets_pending and not arrange_pending and not consumable_pending
+                and not pawpass_pending
                 and not restore_due and time.monotonic() < self.next_poll):
             if opts["taps"] and time.monotonic() >= self.next_tap:
                 self.pipe.connect()
@@ -1759,6 +1907,8 @@ class Worker(threading.Thread):
             with self.lock:
                 if self.opts.get("consumable_lock"):
                     self._consumable_dirty = True
+                if self.opts.get("pawpass"):
+                    self._pawpass_dirty = True
             self.emit("status", attached=True)
 
         st = self.bridge.state()
@@ -1788,6 +1938,12 @@ class Worker(threading.Thread):
         self._poll_consumable()
         if self.stop_flag.is_set():
             return
+        self._pawpass_apply_config()
+        if self.stop_flag.is_set():
+            return
+        self._poll_pawpass(st)
+        if self.stop_flag.is_set():
+            return
         with self.lock:
             opts = dict(self.opts)
             pets_pending = self._pets_request is not None
@@ -1798,12 +1954,15 @@ class Worker(threading.Thread):
             consumable_pending = self._consumable_sync_req is not None
             consumable_dispatched = (self._consumable_sync_req is not None
                                      and self._consumable_sync_req["phase"] == "dispatched")
+            pawpass_sync_pending = self._pawpass_sync_req is not None
+            pawpass_sync_dispatched = (self._pawpass_sync_req is not None
+                                       and self._pawpass_sync_req["phase"] == "dispatched")
 
         pending = self.open_pending or self.gift_pending
         if (opts["taps"] or opts["open"] or opts["hunt"]
                 or opts["exchange"] or self.exchange_pending or self._exchange_reconcile
                 or self._gift_selection() or pending or pets_pending or arrange_pending
-                or consumable_pending):
+                or consumable_pending or pawpass_sync_pending):
             self.pipe.connect()
             if self.stop_flag.is_set():
                 return
@@ -1818,6 +1977,10 @@ class Worker(threading.Thread):
             return
 
         if consumable_dispatched and self._consumable_loop():
+            self._tap_and_wait(skip_tap=True)
+            return
+
+        if pawpass_sync_dispatched and self._pawpass_sync_loop():
             self._tap_and_wait(skip_tap=True)
             return
 
@@ -1852,6 +2015,9 @@ class Worker(threading.Thread):
 
         if not pending and not self.hunt_action:
             if self._consumable_loop():
+                self._tap_and_wait(skip_tap=True)
+                return
+            if self._pawpass_sync_loop():
                 self._tap_and_wait(skip_tap=True)
                 return
             self._sync_arrange_auto()
@@ -1994,6 +2160,7 @@ class Worker(threading.Thread):
         if not self.exchange_pending and not self._exchange_reconcile:
             if (not enabled or now < self.exchange_next or self.open_pending
                     or self.gift_pending or self.hunt_action
+                    or self._pawpass_claim_req is not None
                     or any(s.get("opening") or s.get("waiting_for_server")
                            for s in st["shops"])):
                 return False
@@ -2785,6 +2952,679 @@ class Worker(threading.Thread):
             items=self._consumable_items,
         )
 
+    def set_pawpass(self, *, enabled=None, mode=None):
+        released_taps = False
+        with self.lock:
+            if enabled is not None:
+                enabled = bool(enabled)
+                self.opts["pawpass"] = enabled
+                self._pawpass_dirty = True
+                self._pawpass_retry_at = 0.0
+                self.next_poll = 0.0
+                if enabled:
+                    self._pawpass_pets_blocked = False
+                    self._pawpass_pets_block_reason = ""
+                    self._pawpass_pets_cooldown_until = 0.0
+                    self._pawpass_taps_user_paused = False
+                    self._pawpass_status_key = None
+                else:
+                    self._pawpass_pets_gen += 1
+                    if (self._pawpass_sync_req is not None
+                            and self._pawpass_sync_req["phase"] == "queued"):
+                        self._pawpass_sync_req = None
+                    if self._pawpass_forced_taps:
+                        self._pawpass_forced_taps = False
+                        self.opts["taps"] = False
+                        released_taps = True
+                    self._pawpass_taps_user_paused = False
+            if mode is not None:
+                norm = normalize_pawpass_mode(mode)
+                if norm != self.opts["pawpass_mode"]:
+                    self.opts["pawpass_mode"] = norm
+                    self._pawpass_pets_gen += 1
+                    self._pawpass_pets_blocked = False
+                    self._pawpass_pets_block_reason = ""
+                    self._pawpass_pets_cooldown_until = 0.0
+                    self._pawpass_taps_user_paused = False
+                    self._pawpass_status_key = None
+                    self._pawpass_last_poll = -float("inf")
+                    self.next_poll = 0.0
+                    if norm != PAWPASS_MODE_TAPS and self._pawpass_forced_taps:
+                        self._pawpass_forced_taps = False
+                        self.opts["taps"] = False
+                        released_taps = True
+        if released_taps:
+            self.emit("opts", taps=False)
+            self.emit("log", text="PawPass：已恢复关闭自动点击", level="muted")
+
+    def _pawpass_release_forced_taps(self, log_text: str | None = None):
+        released = False
+        with self.lock:
+            if self._pawpass_forced_taps:
+                self._pawpass_forced_taps = False
+                self.opts["taps"] = False
+                released = True
+        if released:
+            self.emit("opts", taps=False)
+            if log_text:
+                self.emit("log", text=log_text, level="muted")
+
+    def _pawpass_request_post_topup_refresh(self, request: dict):
+        req_fn = getattr(self.bridge, "request_pawpass_refresh", None)
+        loaded_fn = getattr(self.bridge, "pawpass_loaded", None)
+        if req_fn is None or loaded_fn is None or not loaded_fn():
+            return
+        try:
+            seq = req_fn()
+        except Exception:
+            self._pawpass_pets_cooldown_until = time.monotonic() + 3.0
+            return
+        self._pawpass_refresh_req = {
+            "seq": seq,
+            "sent_at": time.monotonic(),
+            "season": request.get("season", ""),
+            "before_taps": int(request.get("before_taps", 0) or 0),
+            "amount": int(request.get("amount", 0) or 0),
+        }
+        self._pawpass_last_poll = -float("inf")
+
+    def _pawpass_log_status(self, key, text: str, level: str = "muted"):
+        if key != self._pawpass_status_key:
+            self._pawpass_status_key = key
+            self.emit("log", text=text, level=level)
+
+    def _emit_pawpass(self, *, active: bool, mode: str = PAWPASS_MODE_PETS,
+                      watcher_running: bool = False, ready: bool = False,
+                      live: bool = False, claiming: bool = False,
+                      action: str = "", status_text: str = "",
+                      status_level: str = "muted", error: str = "", passes=None):
+        pass_list = list(self._pawpass_passes if passes is None else passes)
+        sig = (
+            bool(active),
+            str(mode),
+            bool(watcher_running),
+            bool(ready),
+            bool(live),
+            bool(claiming),
+            int(self._pawpass_claimed_session),
+            str(action or ""),
+            str(status_text or ""),
+            str(status_level or "muted"),
+            str(error or ""),
+            tuple(
+                (
+                    p.get("season", ""),
+                    bool(p.get("has_started")),
+                    bool(p.get("is_past")),
+                    bool(p.get("has_free")),
+                    bool(p.get("has_premium")),
+                    bool(p.get("is_active")),
+                    p.get("taps"),
+                    int(p.get("total_taps", 0) or 0),
+                    int(p.get("eligible_total", 0) or 0),
+                    int(p.get("eligible_claimed", 0) or 0),
+                    int(p.get("eligible_claimable", 0) or 0),
+                    int(p.get("eligible_locked", 0) or 0),
+                    int(p.get("taps_needed_all", 0) or 0),
+                    int(p.get("free_unclaimed", 0) or 0),
+                    int(p.get("premium_unclaimed", 0) or 0),
+                )
+                for p in pass_list
+            ),
+        )
+        if sig == self._pawpass_last_emit:
+            return
+        self._pawpass_last_emit = sig
+        self.emit(
+            "pawpass",
+            active=bool(active),
+            mode=str(mode),
+            watcher_running=bool(watcher_running),
+            ready=bool(ready),
+            live=bool(live),
+            claiming=bool(claiming),
+            claimed_session=int(self._pawpass_claimed_session),
+            action=str(action or ""),
+            status_text=str(status_text or ""),
+            status_level=str(status_level or "muted"),
+            error=str(error or ""),
+            passes=pass_list,
+        )
+
+    def _pawpass_apply_config(self):
+        configure = getattr(self.bridge, "configure_pawpass", None)
+        if configure is None or self.stop_flag.is_set():
+            return
+        now = time.monotonic()
+        with self.lock:
+            dirty = self._pawpass_dirty
+            enabled = bool(self.opts.get("pawpass"))
+            mode = self.opts.get("pawpass_mode", PAWPASS_MODE_PETS)
+        if not dirty:
+            return
+        if enabled and now < self._pawpass_retry_at:
+            return
+        try:
+            res = configure(enabled=enabled)
+        except Exception as exc:
+            self._pawpass_retry_at = now + PAWPASS_RETRY_INTERVAL
+            err = friendly_error(str(exc))
+            if not self._pawpass_error_noted:
+                self._pawpass_error_noted = True
+                self.emit("log", text=f"PawPass 自动解锁启动失败（{err}），稍后重试", level="warn")
+            self._emit_pawpass(active=enabled, mode=mode, live=False, error=err)
+            return
+
+        with self.lock:
+            same = bool(self.opts.get("pawpass")) == enabled
+            if same:
+                self._pawpass_dirty = False
+            if enabled and res.get("needs_sync") and self._pawpass_sync_req is None:
+                self._pawpass_sync_req = {
+                    "phase": "queued",
+                    "created": now,
+                    "armed_at": 0.0,
+                }
+            elif not enabled and self._pawpass_sync_req is not None:
+                if self._pawpass_sync_req["phase"] == "queued":
+                    self._pawpass_sync_req = None
+
+        if self._pawpass_error_noted:
+            self._pawpass_error_noted = False
+            self.emit("log", text="PawPass 自动解锁已恢复", level="good")
+        if not enabled:
+            self._pawpass_claim_req = None
+            self._pawpass_refresh_req = None
+            self._emit_pawpass(
+                active=False, mode=mode, watcher_running=False,
+                ready=self._pawpass_ready, live=bool(self._pawpass_passes),
+                passes=self._pawpass_passes,
+            )
+        else:
+            self._pawpass_last_poll = -float("inf")
+            if res.get("needs_sync"):
+                self._emit_pawpass(
+                    active=True, mode=mode, watcher_running=False,
+                    ready=self._pawpass_ready, live=bool(self._pawpass_passes),
+                    status_text="正在初始化 PawPass 监听…",
+                    passes=self._pawpass_passes,
+                )
+
+    def _pawpass_sync_loop(self) -> bool:
+        with self.lock:
+            req = self._pawpass_sync_req
+            phase = req["phase"] if req is not None else None
+            enabled = bool(self.opts.get("pawpass"))
+            mode = self.opts.get("pawpass_mode", PAWPASS_MODE_PETS)
+        if req is None:
+            return False
+        now = time.monotonic()
+        try:
+            if phase == "queued":
+                if not enabled:
+                    with self.lock:
+                        if self._pawpass_sync_req is req:
+                            self._pawpass_sync_req = None
+                    return False
+                if now - req["created"] >= PAWPASS_SYNC_TIMEOUT:
+                    with self.lock:
+                        if self._pawpass_sync_req is req:
+                            self._pawpass_sync_req = None
+                            self._pawpass_dirty = True
+                    self._pawpass_retry_at = now + 2.0
+                    self.emit("log", text="PawPass 自动解锁初始化等待超时，稍后重试", level="warn")
+                    self._emit_pawpass(active=True, mode=mode, error="初始化超时，正在重试")
+                    return True
+                if not self.pipe.ready or not self._ensure_open_ready():
+                    return True
+                armed = self.bridge.arm_pawpass_sync()
+                if self.stop_flag.is_set():
+                    return True
+                if not armed:
+                    return True
+                with self.lock:
+                    keep = self._pawpass_sync_req is req and bool(self.opts.get("pawpass"))
+                    if keep:
+                        req["phase"] = "dispatched"
+                        req["armed_at"] = time.monotonic()
+                        phase = "dispatched"
+                if not keep:
+                    self.bridge.cancel_open()
+                    self._suppress_tap = True
+                    return True
+                self._suppress_tap = True
+                if not self.pipe.send(1):
+                    self.bridge.cancel_open()
+                    with self.lock:
+                        if self._pawpass_sync_req is req:
+                            self._pawpass_sync_req = None
+                            self._pawpass_dirty = True
+                    self._pawpass_retry_at = now + 1.5
+                return True
+
+            # phase == "dispatched"
+            stats = self.bridge.stats()
+            if self.stop_flag.is_set():
+                return True
+            if not stats.get("clicked"):
+                if now - req["armed_at"] < DISPATCH_TIMEOUT:
+                    return True
+                self.bridge.cancel_open()
+                stats = self.bridge.stats()
+                if stats.get("active"):
+                    return True
+                if not stats.get("clicked"):
+                    with self.lock:
+                        if self._pawpass_sync_req is req:
+                            self._pawpass_sync_req = None
+                            if self.opts.get("pawpass"):
+                                self._pawpass_dirty = True
+                    self._pawpass_retry_at = now + 2.0
+                    self.emit("log", text="PawPass 自动解锁初始化未响应，稍后重试", level="warn")
+                    self._emit_pawpass(active=enabled, mode=mode, error="游戏未响应初始化请求，正在重试")
+                    return True
+            if stats.get("exception"):
+                with self.lock:
+                    if self._pawpass_sync_req is req:
+                        self._pawpass_sync_req = None
+                        if self.opts.get("pawpass"):
+                            self._pawpass_dirty = True
+                self._pawpass_retry_at = now + PAWPASS_RETRY_INTERVAL
+                err = f"游戏内执行异常（0x{stats['exception']:X}）"
+                self.emit("log", text=f"PawPass 自动解锁：{err}", level="bad")
+                self._emit_pawpass(active=enabled, mode=mode, error=err)
+                return True
+            with self.lock:
+                if self._pawpass_sync_req is req:
+                    self._pawpass_sync_req = None
+            self._pawpass_last_poll = -float("inf")
+            return True
+        except Exception as exc:
+            with self.lock:
+                if self._pawpass_sync_req is req:
+                    self._pawpass_sync_req = None
+                    if self.opts.get("pawpass"):
+                        self._pawpass_dirty = True
+            self._pawpass_retry_at = now + PAWPASS_RETRY_INTERVAL
+            err = friendly_error(str(exc))
+            if not self._pawpass_error_noted:
+                self._pawpass_error_noted = True
+                self.emit("log", text=f"PawPass 自动解锁同步出错（{err}）", level="warn")
+            self._emit_pawpass(active=enabled, mode=mode, error=err)
+            return True
+
+    def _poll_pawpass(self, st):
+        loaded_fn = getattr(self.bridge, "pawpass_loaded", None)
+        state_fn = getattr(self.bridge, "pawpass_state", None)
+        passive_fn = getattr(self.bridge, "pawpass_passive_summary", None)
+        if self.stop_flag.is_set():
+            return
+        with self.lock:
+            enabled = bool(self.opts.get("pawpass"))
+            mode = self.opts.get("pawpass_mode", PAWPASS_MODE_PETS)
+            sync_pending = self._pawpass_sync_req is not None
+        now = time.monotonic()
+
+        if not enabled or loaded_fn is None or state_fn is None or not loaded_fn():
+            if passive_fn is None or now - self._pawpass_passive_read_at < PAWPASS_PASSIVE_INTERVAL:
+                return
+            self._pawpass_passive_read_at = now
+            try:
+                passes = passive_fn()
+            except Exception:
+                return
+            if self.stop_flag.is_set():
+                return
+            self._pawpass_passes = list(passes or [])
+            self._pawpass_ready = bool(self._pawpass_passes)
+            plan = plan_pawpass(self._pawpass_passes)
+            self._emit_pawpass(
+                active=enabled, mode=mode, watcher_running=False,
+                ready=self._pawpass_ready, live=True,
+                action=plan["action"], passes=self._pawpass_passes,
+            )
+            return
+
+        if now < self._pawpass_retry_at:
+            return
+        if self._pawpass_claim_req is not None or self._pawpass_refresh_req is not None:
+            interval = PAWPASS_POLL_FAST
+        elif self._pawpass_last_action == "claim" or not self._pawpass_ready:
+            interval = PAWPASS_POLL_ACTIVE
+        elif self._pawpass_last_action == "need_taps":
+            interval = PAWPASS_POLL_TAPS
+        else:
+            interval = PAWPASS_POLL_IDLE
+        if now - self._pawpass_last_poll < interval:
+            return
+        self._pawpass_last_poll = now
+
+        try:
+            snap = state_fn()
+        except OSError:
+            return
+        except Exception as exc:
+            self._pawpass_retry_at = now + PAWPASS_RETRY_INTERVAL
+            err = friendly_error(str(exc))
+            if not self._pawpass_error_noted:
+                self._pawpass_error_noted = True
+                self.emit("log", text=f"读取 PawPass 状态失败（{err}），稍后重试", level="warn")
+            self._emit_pawpass(active=True, mode=mode, error=err)
+            return
+        if self.stop_flag.is_set():
+            return
+        if self._pawpass_error_noted:
+            self._pawpass_error_noted = False
+            self.emit("log", text="PawPass 自动解锁状态已恢复", level="good")
+
+        identity = snap.get("identity", snap.get("receiver", 0))
+        claimed_total = int(snap.get("claimed_count", 0) or 0)
+        if identity != self._pawpass_identity:
+            self._pawpass_identity = identity
+            self._pawpass_claimed_totals.setdefault(identity, claimed_total)
+            self._pawpass_claim_req = None
+            self._pawpass_refresh_req = None
+            self._pawpass_pets_blocked = False
+            self._pawpass_pets_block_reason = ""
+            self._pawpass_status_key = None
+        prev_claimed = self._pawpass_claimed_totals.setdefault(identity, claimed_total)
+        if claimed_total > prev_claimed:
+            self._pawpass_claimed_session += claimed_total - prev_claimed
+            self._pawpass_claimed_totals[identity] = claimed_total
+
+        self._pawpass_passes = list(snap.get("passes") or [])
+        self._pawpass_ready = bool(snap.get("ready"))
+        watcher_running = bool(snap.get("watcher_running"))
+
+        if enabled and not watcher_running and not sync_pending and not snap.get("shutdown_requested"):
+            with self.lock:
+                if self.opts.get("pawpass") and self._pawpass_sync_req is None:
+                    self._pawpass_sync_req = {
+                        "phase": "queued",
+                        "created": now,
+                        "armed_at": 0.0,
+                    }
+
+        # Reconcile post-topup refresh confirmation.
+        if self._pawpass_refresh_req is not None:
+            rreq = self._pawpass_refresh_req
+            if snap.get("ready") and snap.get("handled_refresh_seq") == rreq["seq"]:
+                self._pawpass_refresh_req = None
+                matched = next(
+                    (p for p in self._pawpass_passes if p.get("season") == rreq["season"]),
+                    None,
+                )
+                if (matched is not None
+                        and matched.get("taps") is not None
+                        and matched["taps"] <= rreq["before_taps"]
+                        and matched["taps"] < matched.get("total_taps", 0)):
+                    self._pawpass_pets_blocked = True
+                    self._pawpass_pets_block_reason = (
+                        "Pets 已增加但通行证点击进度未变化，已暂停自动补齐以防重复增额"
+                    )
+                    self.emit("log", text="PawPass：" + self._pawpass_pets_block_reason, level="warn")
+            elif now - rreq["sent_at"] >= PAWPASS_REFRESH_TIMEOUT:
+                self._pawpass_refresh_req = None
+                self._pawpass_pets_cooldown_until = now + 5.0
+                self.emit("log", text="PawPass：等待通行证进度刷新超时，稍后重检", level="warn")
+
+        # Reconcile pending claim result.
+        if self._pawpass_claim_req is not None:
+            creq = self._pawpass_claim_req
+            if snap.get("handled_claim_seq") == creq["seq"]:
+                self._pawpass_claim_req = None
+                cstate = snap.get("state")
+                cmsg = snap.get("message") or ""
+                if cstate == PAWPASS_CLAIMED:
+                    season = snap.get("last_claimed_season", "")
+                    matched = next((p for p in self._pawpass_passes if p.get("season") == season), None)
+                    claimed_n = matched["eligible_claimed"] if matched else None
+                    total_n = matched["eligible_total"] if matched else None
+                    self.emit(
+                        "log",
+                        text=format_pawpass_reward_log(
+                            season,
+                            int(snap.get("last_claimed_milestone", 0) or 0),
+                            bool(snap.get("last_claimed_premium")),
+                            snap.get("last_claimed_reward", ""),
+                            claimed=claimed_n,
+                            total=total_n,
+                        ),
+                        level="good",
+                    )
+                    self._pawpass_claim_cooldown_until = now + PAWPASS_CLAIM_COOLDOWN
+                    self._pawpass_status_key = None
+                elif cstate == PAWPASS_BLOCKED:
+                    busy_notes = {
+                        "user_claiming": "检测到游戏内正在手动领取通行证奖励，稍后继续",
+                        "pending_unlock": "检测到游戏内正在解锁高级通行证，稍后继续",
+                        "user_exchange": "检测到游戏内正在合成道具，稍后继续",
+                        "user_trash": "检测到游戏内正在使用回收站，稍后继续",
+                    }
+                    if cmsg in busy_notes:
+                        self._pawpass_claim_cooldown_until = now + 2.5
+                        self._pawpass_log_status(("blocked", cmsg), "PawPass：" + busy_notes[cmsg])
+                    else:
+                        self._pawpass_claim_cooldown_until = now + 0.5
+                elif cstate == PAWPASS_FAILED:
+                    self._pawpass_claim_cooldown_until = now + PAWPASS_RETRY_INTERVAL
+                    self.emit("log", text="PawPass：领取奖励未成功，稍后自动重试", level="warn")
+                elif cstate == PAWPASS_UNKNOWN:
+                    self._pawpass_claim_cooldown_until = now + PAWPASS_RETRY_INTERVAL
+                    detail = "等待 Steam 响应超时" if cmsg == "claim_timeout" else (cmsg or "结果暂未确认")
+                    self.emit("log", text=f"PawPass：领取结果暂未确认（{detail}），等待库存同步后核对",
+                              level="warn")
+            elif now - creq["sent_at"] >= PAWPASS_CLAIM_TIMEOUT:
+                self._pawpass_claim_req = None
+                self._pawpass_claim_cooldown_until = now + PAWPASS_RETRY_INTERVAL
+                self.emit("log", text="PawPass：等待领取响应超时，等待库存同步后核对", level="warn")
+
+        self._pawpass_step(snap, st, now, mode=mode, watcher_running=watcher_running)
+
+    def _pawpass_step(self, snap: dict, st: dict, now: float, *,
+                      mode: str, watcher_running: bool):
+        plan = plan_pawpass(self._pawpass_passes)
+        action = plan["action"]
+        self._pawpass_last_action = action
+
+        if not snap.get("ready"):
+            self._emit_pawpass(
+                active=True, mode=mode, watcher_running=watcher_running,
+                ready=False, live=bool(self._pawpass_passes),
+                claiming=self._pawpass_claim_req is not None or snap.get("state") == PAWPASS_PENDING,
+                action=action, status_text="等待游戏通行证与库存加载…", status_level="muted",
+                passes=self._pawpass_passes,
+            )
+            return
+
+        # Release auto-tap override as soon as no joined pass still needs clicks.
+        if plan["total_locked"] == 0 and self._pawpass_forced_taps:
+            self._pawpass_release_forced_taps("PawPass：点击数已达标，已自动恢复关闭自动点击")
+
+        claiming = self._pawpass_claim_req is not None or snap.get("state") == PAWPASS_PENDING
+        refreshing = self._pawpass_refresh_req is not None
+        status_text = ""
+        status_level = "muted"
+
+        with self.lock:
+            recovery = bool(self._exchange_health_active or self._exchange_warning_at is not None)
+            pets_req = self._pets_request
+            taps_on = bool(self.opts.get("taps"))
+            user_paused_taps = self._pawpass_taps_user_paused
+
+        busy_other = (
+            recovery
+            or self.exchange_pending
+            or self._exchange_reconcile
+            or self.open_pending
+            or self.gift_pending
+            or bool(self.hunt_action)
+            or pets_req is not None
+        )
+
+        if claiming:
+            dp = plan.get("display_pass")
+            season = pawpass_season_label(dp["season"]) if dp else ""
+            status_text = f"正在领取 {season} 奖励…" if season else "正在领取奖励…"
+            status_level = "accent"
+        elif refreshing:
+            status_text = "正在核对补齐后的通行证点击进度…"
+            status_level = "muted"
+        elif action == "claim":
+            dp = plan["claim_pass"]
+            status_text = (f"{pawpass_season_label(dp['season'])} 有 {plan['total_claimable']} 档奖励可领"
+                           + ("（等待其他操作完成）" if busy_other else "，准备领取…"))
+            status_level = "accent"
+            if (watcher_running and not busy_other
+                    and now >= self._pawpass_claim_cooldown_until):
+                try:
+                    seq = self.bridge.request_pawpass_claim()
+                    self._pawpass_claim_req = {"seq": seq, "sent_at": now}
+                    claiming = True
+                    status_text = f"正在领取 {pawpass_season_label(dp['season'])} 奖励…"
+                except Exception as exc:
+                    self._pawpass_claim_cooldown_until = now + PAWPASS_RETRY_INTERVAL
+                    self.emit("log", text=f"PawPass：发起领取失败（{friendly_error(str(exc))}）",
+                              level="warn")
+        elif action == "need_taps":
+            tap_pass = plan["tap_pass"]
+            if tap_pass is None:
+                status_text = "正在切换目标赛季以累计点击数…"
+                status_level = "muted"
+            elif mode == PAWPASS_MODE_PETS:
+                needed_all = plan["taps_needed_all"]
+                needed_next = max(1, plan["taps_needed_next"])
+                if self._pawpass_pets_blocked:
+                    status_text = self._pawpass_pets_block_reason or "Pets 补齐已暂停"
+                    status_level = "warn"
+                elif pets_req is not None and pets_req.get("source") == "pawpass":
+                    status_text = f"正在通过 Pets 增额补齐 +{pets_req['amount']:,} 点击…"
+                    status_level = "warn"
+                elif not watcher_running or busy_other or not self.pets_available:
+                    status_text = (f"还差 {needed_all:,} 点击（等待当前操作完成后自动补齐）"
+                                   if busy_other else f"还差 {needed_all:,} 点击，等待游戏就绪…")
+                    status_level = "muted"
+                elif now < self._pawpass_pets_cooldown_until:
+                    status_text = f"还差 {needed_all:,} 点击，稍后重试补齐…"
+                    status_level = "warn"
+                else:
+                    gained = st.get("gained", st["balance"] + st["spent"])
+                    remaining = PETS_LIMIT - gained
+                    if remaining < needed_next:
+                        self._pawpass_pets_blocked = True
+                        self._pawpass_pets_block_reason = (
+                            "Pets 累计获取已接近上限，无法继续通过 Pets 增额补点击，可切换为「联动自动点击」"
+                        )
+                        self._pawpass_log_status(("limit", tap_pass["season"]),
+                                                 "PawPass：" + self._pawpass_pets_block_reason, "warn")
+                        status_text = self._pawpass_pets_block_reason
+                        status_level = "warn"
+                    else:
+                        amount = min(needed_all, remaining)
+                        with self.lock:
+                            can_queue = (
+                                self.opts.get("pawpass")
+                                and self.opts.get("pawpass_mode") == PAWPASS_MODE_PETS
+                                and self._pets_request is None
+                                and not self.stop_flag.is_set()
+                            )
+                            if can_queue:
+                                self._pets_request = {
+                                    "amount": amount,
+                                    "min_needed": needed_next,
+                                    "season": tap_pass["season"],
+                                    "before_taps": int(tap_pass["taps"]),
+                                    "phase": "queued",
+                                    "created": now,
+                                    "quiet_key": None,
+                                    "quiet_since": 0.0,
+                                    "source": "pawpass",
+                                    "gen": self._pawpass_pets_gen,
+                                }
+                        if can_queue:
+                            self.emit("pets", busy=True,
+                                      text=f"PawPass 自动补齐 +{amount:,} 点击…", level="muted")
+                            self._pawpass_log_status(
+                                ("pets_topup", tap_pass["season"], tap_pass["taps"], amount),
+                                f"PawPass {pawpass_season_label(tap_pass['season'])}：点击数不足（还差 {needed_all:,} 次），"
+                                f"联动 Pets 增额补齐 +{amount:,}",
+                                "warn",
+                            )
+                            status_text = f"正在通过 Pets 增额补齐 +{amount:,} 点击…"
+                            status_level = "warn"
+            else:
+                # PAWPASS_MODE_TAPS: link with existing auto-tap feature.
+                needed_all = plan["taps_needed_all"]
+                needed_next = plan["taps_needed_next"]
+                if not taps_on and not user_paused_taps:
+                    engaged = False
+                    with self.lock:
+                        if (self.opts.get("pawpass")
+                                and self.opts.get("pawpass_mode") == PAWPASS_MODE_TAPS
+                                and not self.opts.get("taps")
+                                and not self._pawpass_taps_user_paused):
+                            self.opts["taps"] = True
+                            self._pawpass_forced_taps = True
+                            engaged = True
+                            taps_on = True
+                    if engaged:
+                        self.emit("opts", taps=True)
+                        self._pawpass_log_status(
+                            ("taps_engaged", tap_pass["season"]),
+                            f"PawPass {pawpass_season_label(tap_pass['season'])}：点击数不足"
+                            f"（还差 {needed_all:,} 次），已联动开启自动点击",
+                            "good",
+                        )
+                if user_paused_taps and not taps_on:
+                    status_text = f"还差 {needed_all:,} 点击 · 已手动关闭自动点击（请重新开启或切换 Pets 补齐）"
+                    status_level = "warn"
+                else:
+                    status_text = (f"已联动自动点击补点中 · 距下一档还差 {needed_next:,} 次"
+                                   f"（总差 {needed_all:,} 次）")
+                    status_level = "accent"
+        elif action == "wait_inventory":
+            status_text = "有未领奖励等待 Steam 库存凭证同步…"
+            status_level = "warn"
+            self._pawpass_log_status(("wait_inventory",), "PawPass：等待 Steam 库存凭证同步后领取", "warn")
+        elif action == "wait_join":
+            unjoined = plan["unjoined_current"]
+            label = pawpass_season_label(unjoined["season"]) if unjoined else "本期"
+            status_text = f"等待 Steam 发放 {label} 通行证资格…"
+            status_level = "muted"
+            self._pawpass_log_status(("wait_join", unjoined["season"] if unjoined else ""),
+                                     f"PawPass：等待 Steam 发放 {label} 通行证资格…", "muted")
+        elif action == "wait_next":
+            next_p = plan.get("next_pass")
+            latest = plan.get("latest_pass")
+            if next_p is not None:
+                start_hint = f"（{pawpass_season_label(next_p['season'])} · {next_p['start_date']} 开启）"
+            elif latest is not None:
+                start_hint = f"（{pawpass_season_label(latest['season'])} 已领完）"
+            else:
+                start_hint = ""
+            status_text = f"当前可领奖励已全部领完，等待下一期{start_hint}"
+            status_level = "good"
+            log_key = ("wait_next", latest["season"] if latest else "",
+                       next_p["season"] if next_p else "")
+            self._pawpass_log_status(log_key, "PawPass：" + status_text, "good")
+        else:
+            status_text = "暂未检测到可用通行证，等待下一期…"
+            status_level = "muted"
+
+        self._emit_pawpass(
+            active=True,
+            mode=mode,
+            watcher_running=watcher_running,
+            ready=True,
+            live=True,
+            claiming=claiming,
+            action=action,
+            status_text=status_text,
+            status_level=status_level,
+            error=snap.get("message") if snap.get("state") == PAWPASS_UNKNOWN else "",
+            passes=self._pawpass_passes,
+        )
+
 
 def _apply_dark_titlebar(window):
     """Enable native dark title bar on Windows 10/11 when available."""
@@ -3293,6 +4133,17 @@ class App:
         self._consumable_protected = 0
         self._consumable_inventory_ready = False
         self._consumable_error = ""
+        self._pawpass_mode = PAWPASS_MODE_PETS
+        self._pawpass_passes = []
+        self._pawpass_live = False
+        self._pawpass_ready = False
+        self._pawpass_watcher = False
+        self._pawpass_claiming = False
+        self._pawpass_claimed_session = 0
+        self._pawpass_action = ""
+        self._pawpass_status_text = ""
+        self._pawpass_status_level = "muted"
+        self._pawpass_error = ""
         self._build()
         self.worker.start()
         self.root.after(120, self._drain)
@@ -3387,6 +4238,7 @@ class App:
         self.var_hunt_auto_pets = tk.BooleanVar(value=False)
         self.var_arrange = tk.BooleanVar(value=False)
         self.var_consumable_lock = tk.BooleanVar(value=False)
+        self.var_pawpass = tk.BooleanVar(value=False)
         self.var_rate = tk.DoubleVar(value=4.0)
         self.switches = {}
 
@@ -3430,7 +4282,10 @@ class App:
             anchor="w", justify="left", wraplength=400, cursor="hand2")
         self.exchange_status_lbl.bind("<Button-1>", lambda _e: self._select_log_tab("exchange"))
 
-        # Card 4: Consumable Lock (use fireworks/snowballs without consuming)
+        # Card 4: Auto PawPass unlock & reward claim
+        self._build_pawpass_card(controls)
+
+        # Card 5: Consumable Lock (use fireworks/snowballs without consuming)
         self._build_consumable_card(controls)
 
         # Card 5: Teammate Gifting + Cyber Buddha
@@ -4019,6 +4874,261 @@ class App:
         self._arrange_busy = True
         self._show_arrange_status("正在撤销排布…", MUTED, reveal=True)
         self._refresh_arrange_controls()
+
+    def _build_pawpass_card(self, parent):
+        if not hasattr(self, "_pawpass_mode"):
+            self._pawpass_mode = PAWPASS_MODE_PETS
+        if not hasattr(self, "_pawpass_passes"):
+            self._pawpass_passes = []
+        if not hasattr(self, "_pawpass_live"):
+            self._pawpass_live = False
+        if not hasattr(self, "_pawpass_ready"):
+            self._pawpass_ready = False
+        if not hasattr(self, "_pawpass_watcher"):
+            self._pawpass_watcher = False
+        if not hasattr(self, "_pawpass_claiming"):
+            self._pawpass_claiming = False
+        if not hasattr(self, "_pawpass_claimed_session"):
+            self._pawpass_claimed_session = 0
+        if not hasattr(self, "_pawpass_action"):
+            self._pawpass_action = ""
+        if not hasattr(self, "_pawpass_status_text"):
+            self._pawpass_status_text = ""
+        if not hasattr(self, "_pawpass_status_level"):
+            self._pawpass_status_level = "muted"
+        if not hasattr(self, "_pawpass_error"):
+            self._pawpass_error = ""
+        if not hasattr(self, "var_pawpass"):
+            self.var_pawpass = tk.BooleanVar(value=False)
+
+        card = self._card(parent)
+        self.pawpass_card = card
+        self.switches["pawpass"] = self._card_row(
+            card, "自动解锁 PawPass", "自动补点击并领取通行证奖励，领完等待下一期",
+            self.var_pawpass, self._on_pawpass_toggle)
+
+        # Compact always-visible summary bar (shown while settings are collapsed).
+        self._pawpass_compact_packed = False
+        self.pawpass_compact_bar = tk.Frame(card, bg=ROW)
+        self.pawpass_compact_title = tk.Label(
+            self.pawpass_compact_bar, text="PawPass 通行证", bg=ROW, fg=MUTED,
+            font=FONT_S, anchor="w")
+        self.pawpass_compact_title.pack(side="left", fill="x", expand=True, padx=(10, 6), pady=4)
+        self.pawpass_compact_badge = tk.Label(
+            self.pawpass_compact_bar, text="未连接游戏", bg=ROW, fg=DIM,
+            font=FONT_S, anchor="e")
+        self.pawpass_compact_badge.pack(side="right", padx=(4, 10), pady=4)
+
+        # Collapsible settings body (shown when switch is ON).
+        self._pawpass_settings_packed = False
+        settings = tk.Frame(card, bg=PANEL)
+        self.pawpass_settings = settings
+        self._divider(settings)
+
+        mode_bar = tk.Frame(settings, bg=ROW)
+        mode_bar.pack(fill="x", padx=12, pady=(6, 4))
+        tk.Label(mode_bar, text="补点击方式", bg=ROW, fg=MUTED,
+                 font=FONT_S).pack(side="left", padx=(10, 6), pady=4)
+        self.pawpass_mode_btns = {}
+        for mode in PAWPASS_MODES:
+            btn = tk.Button(
+                mode_bar, text=PAWPASS_MODE_LABELS[mode],
+                command=lambda m=mode: self._select_pawpass_mode(m),
+                bg=PANEL, fg=FG_SOFT, activebackground=ROW_HOVER,
+                activeforeground=FG, font=FONT_S, bd=0, padx=8, pady=2,
+                cursor="hand2")
+            btn.pack(side="left", padx=(0, 4), pady=3)
+            self.pawpass_mode_btns[mode] = btn
+
+        progress_bar = tk.Frame(settings, bg=ROW)
+        progress_bar.pack(fill="x", padx=12, pady=(0, 5))
+        self.pawpass_progress_lbl = tk.Label(
+            progress_bar, text="等待连接 BongoCat…", bg=ROW, fg=MUTED,
+            font=FONT_S, anchor="w")
+        self.pawpass_progress_lbl.pack(side="left", fill="x", expand=True, padx=(10, 6), pady=4)
+        self.pawpass_count_lbl = tk.Label(
+            progress_bar, text="", bg=ROW, fg=DIM, font=FONT_SB, anchor="e")
+        self.pawpass_count_lbl.pack(side="right", padx=(4, 10), pady=4)
+
+        self._pawpass_status_packed = False
+        self.pawpass_status_lbl = tk.Label(
+            settings, text="", bg=PANEL, fg=MUTED, font=FONT_S,
+            anchor="w", justify="left", wraplength=390)
+
+        self._sync_pawpass_visibility()
+        self._refresh_pawpass_controls()
+
+    def _pawpass_enabled(self) -> bool:
+        var = getattr(self, "var_pawpass", None)
+        return False if var is None else bool(var.get())
+
+    def _reveal_pawpass_card(self):
+        root = getattr(self, "root", None)
+        card = getattr(self, "pawpass_card", None)
+        if root is None or card is None:
+            return
+        try:
+            if not root.winfo_exists():
+                return
+            root.update_idletasks()
+        except Exception:
+            return
+        self._sync_controls_scroll()
+        self._ensure_control_visible(card)
+
+    def _sync_pawpass_visibility(self):
+        settings = getattr(self, "pawpass_settings", None)
+        compact_bar = getattr(self, "pawpass_compact_bar", None)
+        want = self._pawpass_enabled()
+        if compact_bar is not None:
+            compact_packed = getattr(self, "_pawpass_compact_packed", False)
+            if not want and not compact_packed:
+                compact_bar.pack(fill="x", padx=12, pady=(0, 7))
+                self._pawpass_compact_packed = True
+            elif want and compact_packed:
+                compact_bar.pack_forget()
+                self._pawpass_compact_packed = False
+        if settings is None:
+            return
+        packed = getattr(self, "_pawpass_settings_packed", False)
+        if want and not packed:
+            settings.pack(fill="x")
+            self._pawpass_settings_packed = True
+            self._sync_controls_scroll()
+            root = getattr(self, "root", None)
+            if root is not None:
+                try:
+                    root.after_idle(self._reveal_pawpass_card)
+                except Exception:
+                    pass
+        elif not want and packed:
+            settings.pack_forget()
+            self._pawpass_settings_packed = False
+            self._sync_controls_scroll()
+            root = getattr(self, "root", None)
+            if root is not None:
+                try:
+                    root.after_idle(self._sync_controls_scroll)
+                except Exception:
+                    pass
+
+    def _on_pawpass_toggle(self):
+        enabled = self._pawpass_enabled()
+        mode = getattr(self, "_pawpass_mode", PAWPASS_MODE_PETS)
+        self._sync_pawpass_visibility()
+        self.worker.set_pawpass(enabled=enabled, mode=mode)
+        self._refresh_pawpass_controls()
+        if enabled:
+            self._note(f"自动解锁 PawPass 开（{PAWPASS_MODE_LABELS[mode]}）", "good")
+        else:
+            self._note("自动解锁 PawPass 关", "muted")
+
+    def _select_pawpass_mode(self, mode: str):
+        norm = normalize_pawpass_mode(mode)
+        if norm == getattr(self, "_pawpass_mode", PAWPASS_MODE_PETS):
+            return
+        self._pawpass_mode = norm
+        self.worker.set_pawpass(mode=norm)
+        self._refresh_pawpass_controls()
+        self._note(f"PawPass 补点击方式已切换为「{PAWPASS_MODE_LABELS[norm]}」", "good")
+
+    def _refresh_pawpass_controls(self):
+        enabled = self._pawpass_enabled()
+        attached = bool(getattr(self, "_game_attached", False))
+        mode = getattr(self, "_pawpass_mode", PAWPASS_MODE_PETS)
+        passes = list(getattr(self, "_pawpass_passes", ()))
+        live = bool(getattr(self, "_pawpass_live", False))
+        ready = bool(getattr(self, "_pawpass_ready", False))
+        claimed_session = int(getattr(self, "_pawpass_claimed_session", 0) or 0)
+        plan = plan_pawpass(passes)
+        dp = plan.get("display_pass")
+
+        for m, btn in getattr(self, "pawpass_mode_btns", {}).items():
+            selected = (m == mode)
+            btn.configure(
+                bg=ACCENT_SOFT if selected else PANEL,
+                fg=ACCENT_TEXT if selected else FG_SOFT,
+            )
+
+        # Compact always-visible bar (when collapsed).
+        if hasattr(self, "pawpass_compact_title") and hasattr(self, "pawpass_compact_badge"):
+            if not attached:
+                self.pawpass_compact_title.configure(text="PawPass 通行证", fg=MUTED)
+                self.pawpass_compact_badge.configure(text="未连接游戏", fg=DIM)
+            elif not live:
+                self.pawpass_compact_title.configure(text="PawPass 通行证", fg=MUTED)
+                self.pawpass_compact_badge.configure(text="状态读取中…", fg=MUTED)
+            elif dp is None:
+                self.pawpass_compact_title.configure(text="PawPass 通行证", fg=MUTED)
+                self.pawpass_compact_badge.configure(text="暂无赛季", fg=DIM)
+            else:
+                s_lbl = pawpass_season_label(dp["season"])
+                t_lbl = pawpass_track_label(dp["has_free"], dp["has_premium"])
+                self.pawpass_compact_title.configure(text=f"{s_lbl}（{t_lbl}）", fg=FG_SOFT)
+                unclaimed = plan["total_unclaimed"]
+                if not dp["is_joined"]:
+                    self.pawpass_compact_badge.configure(text="等待本期资格", fg=MUTED)
+                elif unclaimed > 0:
+                    self.pawpass_compact_badge.configure(
+                        text=f"已领 {dp['eligible_claimed']}/{dp['eligible_total']} · 待领 {unclaimed}",
+                        fg=WARN,
+                    )
+                else:
+                    self.pawpass_compact_badge.configure(
+                        text=f"{dp['eligible_claimed']}/{dp['eligible_total']} 已全部领完",
+                        fg=GOOD,
+                    )
+
+        # Expanded progress strip.
+        if hasattr(self, "pawpass_progress_lbl") and hasattr(self, "pawpass_count_lbl"):
+            if not attached:
+                self.pawpass_progress_lbl.configure(text="等待连接 BongoCat…", fg=DIM)
+                self.pawpass_count_lbl.configure(text="", fg=DIM)
+            elif not live or (enabled and not ready and dp is None):
+                self.pawpass_progress_lbl.configure(text="正在读取通行证信息…", fg=MUTED)
+                self.pawpass_count_lbl.configure(text="", fg=DIM)
+            elif dp is None:
+                self.pawpass_progress_lbl.configure(text="暂未检测到可用通行证", fg=MUTED)
+                self.pawpass_count_lbl.configure(text="", fg=DIM)
+            else:
+                s_lbl = pawpass_season_label(dp["season"])
+                t_lbl = pawpass_track_label(dp["has_free"], dp["has_premium"])
+                taps = dp.get("taps")
+                total_taps = int(dp.get("total_taps", 0) or 0)
+                if taps is not None and total_taps > 0:
+                    prog = f"{s_lbl}（{t_lbl}） · {taps:,} / {total_taps:,} 点击"
+                else:
+                    prog = f"{s_lbl}（{t_lbl}）"
+                self.pawpass_progress_lbl.configure(text=prog, fg=FG_SOFT)
+                if dp["is_joined"] and dp["eligible_total"] > 0:
+                    done = dp["eligible_unclaimed"] == 0
+                    self.pawpass_count_lbl.configure(
+                        text=f"已领 {dp['eligible_claimed']}/{dp['eligible_total']}",
+                        fg=GOOD if done else ACCENT_TEXT,
+                    )
+                else:
+                    self.pawpass_count_lbl.configure(text="未加入", fg=DIM)
+
+        # Expanded inline status line.
+        if hasattr(self, "pawpass_status_lbl"):
+            err = getattr(self, "_pawpass_error", "")
+            raw_status = getattr(self, "_pawpass_status_text", "")
+            raw_level = getattr(self, "_pawpass_status_level", "muted")
+            if not enabled:
+                text, color = "", MUTED
+            elif err:
+                text, color = f"自动解锁暂不可用：{err}", BAD
+            elif not attached:
+                text, color = "等待连接 BongoCat 后自动生效", MUTED
+            elif raw_status:
+                suffix = f" · 本次已领 {claimed_session} 档" if claimed_session > 0 else ""
+                text = raw_status + suffix
+                color = {"good": GOOD, "warn": WARN, "bad": BAD, "accent": ACCENT_TEXT}.get(
+                    raw_level, MUTED)
+            else:
+                text, color = "正在初始化 PawPass 监听…", MUTED
+            self._show_inline_status(
+                self.pawpass_status_lbl, "_pawpass_status_packed", text, color)
 
     def _build_consumable_card(self, parent):
         if not hasattr(self, "_consumable_lock_all"):
@@ -5242,6 +6352,17 @@ class App:
                     self._consumable_inventory_ready = False
                     self._consumable_error = ""
                     self._refresh_consumable_controls()
+                if hasattr(self, "pawpass_compact_bar"):
+                    self._pawpass_passes = []
+                    self._pawpass_live = False
+                    self._pawpass_ready = False
+                    self._pawpass_watcher = False
+                    self._pawpass_claiming = False
+                    self._pawpass_action = ""
+                    self._pawpass_status_text = ""
+                    self._pawpass_status_level = "muted"
+                    self._pawpass_error = ""
+                    self._refresh_pawpass_controls()
                 for widget in getattr(self, "chest_token_widgets", {}).values():
                     widget.configure(text="余 — 箱", fg=DIM)
                 for widget in getattr(self, "chest_widgets", {}).values():
@@ -5264,6 +6385,8 @@ class App:
                     self._refresh_arrange_controls()
                 if hasattr(self, "consumable_summary_lbl"):
                     self._refresh_consumable_controls()
+                if hasattr(self, "pawpass_compact_bar"):
+                    self._refresh_pawpass_controls()
                 if getattr(self, "_exchange_alert", ""):
                     self._render_recovery()
             elif waiting:
@@ -5358,6 +6481,20 @@ class App:
             self._consumable_inventory_ready = bool(ev.get("inventory_ready", False))
             self._consumable_error = str(ev.get("error") or "")
             self._refresh_consumable_controls()
+        elif kind == "pawpass":
+            self._pawpass_passes = list(ev.get("passes") or [])
+            if ev.get("mode") in PAWPASS_MODES:
+                self._pawpass_mode = ev["mode"]
+            self._pawpass_live = bool(ev.get("live", False))
+            self._pawpass_ready = bool(ev.get("ready", False))
+            self._pawpass_watcher = bool(ev.get("watcher_running", False))
+            self._pawpass_claiming = bool(ev.get("claiming", False))
+            self._pawpass_claimed_session = int(ev.get("claimed_session", 0) or 0)
+            self._pawpass_action = str(ev.get("action") or "")
+            self._pawpass_status_text = str(ev.get("status_text") or "")
+            self._pawpass_status_level = str(ev.get("status_level") or "muted")
+            self._pawpass_error = str(ev.get("error") or "")
+            self._refresh_pawpass_controls()
         elif kind == "opts":
             # A queued rollback may predate another UI change.
             with self.worker.lock:
@@ -5379,6 +6516,9 @@ class App:
             if "consumable_lock" in ev:
                 self._sync_consumable_visibility()
                 self._refresh_consumable_controls()
+            if "pawpass" in ev:
+                self._sync_pawpass_visibility()
+                self._refresh_pawpass_controls()
         elif kind == "opens":
             self.open_lbl.configure(text=f"开箱 {ev['count']}", fg=FG)
         elif kind == "gifts":

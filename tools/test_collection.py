@@ -15,7 +15,7 @@ OWN_TESTS = {
     "tools/test_autopick.py", "tools/test_collection.py", "tools/test_version.py",
     "tools/test_steam.py", "tools/test_tokens.py", "tools/test_matchmaking.py",
     "tools/test_exchange.py", "tools/test_arrange.py", "tools/test_chat.py",
-    "tools/test_consumable.py",
+    "tools/test_consumable.py", "tools/test_pawpass.py",
 }
 
 

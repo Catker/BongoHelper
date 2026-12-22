@@ -83,7 +83,8 @@ def verify_matchmaking() -> None:
             ("BongoExchangeV5", "BongoExchange", "build_exchange.py"),
             ("BongoArrange", "BongoArrange", "build_arrange.py"),
             ("BongoChat", "BongoChat", "build_chat.py"),
-            ("BongoConsumable", "BongoConsumable", "build_consumable.py")):
+            ("BongoConsumable", "BongoConsumable", "build_consumable.py"),
+            ("BongoPawPass", "BongoPawPass", "build_pawpass.py")):
         metadata = json.loads((folder / f"{module}.build.json").read_text(encoding="utf-8"))
         for key, name in (("source", source + ".cs"), ("assembly", module + ".dll")):
             actual = hashlib.sha256((folder / name).read_bytes()).hexdigest()
@@ -121,6 +122,7 @@ def build(key: str) -> int:
         "--add-data", str(ROOT / "tools" / "managed" / "BongoArrange.dll") + ";managed",
         "--add-data", str(ROOT / "tools" / "managed" / "BongoChat.dll") + ";managed",
         "--add-data", str(ROOT / "tools" / "managed" / "BongoConsumable.dll") + ";managed",
+        "--add-data", str(ROOT / "tools" / "managed" / "BongoPawPass.dll") + ";managed",
     ]
     if key == "gui":
         args.extend([
