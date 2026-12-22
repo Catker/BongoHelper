@@ -80,7 +80,7 @@ def verify_matchmaking() -> None:
     folder = ROOT / "tools" / "managed"
     for module, source, builder in (
             ("BongoMatchmaking", "BongoMatchmaking", "build_matchmaking.py"),
-            ("BongoExchangeV4", "BongoExchange", "build_exchange.py"),
+            ("BongoExchangeV5", "BongoExchange", "build_exchange.py"),
             ("BongoArrange", "BongoArrange", "build_arrange.py"),
             ("BongoChat", "BongoChat", "build_chat.py"),
             ("BongoConsumable", "BongoConsumable", "build_consumable.py")):
@@ -117,7 +117,7 @@ def build(key: str) -> int:
         "--paths", str(ROOT / "tools"),
         "--collect-all", "keystone",
         "--add-data", str(ROOT / "tools" / "managed" / "BongoMatchmaking.dll") + ";managed",
-        "--add-data", str(ROOT / "tools" / "managed" / "BongoExchangeV4.dll") + ";managed",
+        "--add-data", str(ROOT / "tools" / "managed" / "BongoExchangeV5.dll") + ";managed",
         "--add-data", str(ROOT / "tools" / "managed" / "BongoArrange.dll") + ";managed",
         "--add-data", str(ROOT / "tools" / "managed" / "BongoChat.dll") + ";managed",
         "--add-data", str(ROOT / "tools" / "managed" / "BongoConsumable.dll") + ";managed",

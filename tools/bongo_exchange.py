@@ -9,8 +9,8 @@ IDLE, PENDING, SUCCESS, BLOCKED, FAILED, UNKNOWN = range(6)
 
 
 class ManagedExchange(ManagedMatchmaking):
-    ASSEMBLY = "BongoExchangeV4"
-    CLASS = "DuplicateExchangeV4"
+    ASSEMBLY = "BongoExchangeV5"
+    CLASS = "DuplicateExchangeV5"
     FIELDS = ("Instance", "State", "Serial", "Completed", "CosmeticSpare",
               "EmoteSpare", "OutputId", "Submitted", "OutputOwnedBefore", "Message",
               "OutputName")

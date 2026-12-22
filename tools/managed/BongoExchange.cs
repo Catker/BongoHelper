@@ -13,11 +13,11 @@ using Steamworks;
 namespace BongoHelper
 {
     [StructLayout(LayoutKind.Sequential)]
-    public sealed class DuplicateExchangeV4
+    public sealed class DuplicateExchangeV5
     {
         // Terminal states are published after their inventory evidence and UI cleanup.
         public const int Idle = 0, Pending = 1, Success = 2, Blocked = 3, Failed = 4, Unknown = 5;
-        public static DuplicateExchangeV4 Instance;
+        public static DuplicateExchangeV5 Instance;
         private static GCHandle _pin;
         public volatile int State;
         public int Serial, Completed, CosmeticSpare, EmoteSpare, OutputId, Submitted;
@@ -29,14 +29,66 @@ namespace BongoHelper
         internal static DefinitionIdsProvider DefinitionIdsOverride;
 
         private static readonly BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+        private static readonly BindingFlags AnyInstance =
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        private static readonly BindingFlags AnyStatic =
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+
         private static readonly FieldInfo BusyField = typeof(ItemExchange).GetField("_isExchanging", Private);
-        private static readonly FieldInfo TabField = typeof(ItemExchange).GetField("_currentCategoryTabIndex", Private);
-        private static readonly FieldInfo RecipesField = typeof(ItemExchange).GetField("_exchanges", Private);
         private static readonly FieldInfo SlotsField = typeof(ItemExchange).GetField("_exchangeSlots", Private);
         private static readonly FieldInfo PossibleField = typeof(ItemExchange).GetField("_possibleExchanges", Private);
-        private static readonly FieldInfo GeneratorTagField = typeof(SteamGenerator).GetField("_tagWithValue", Private);
-        private static readonly FieldInfo GeneratorEntriesField = typeof(SteamGenerator).GetField("_bundleEntries", Private);
+
+        // Tabs & tab groups (2026-12-22 removed _currentCategoryTabIndex in favor of _categoryTabs/_tabGroups)
+        private static readonly FieldInfo CategoryTabsField = typeof(ItemExchange).GetField("_categoryTabs", Private);
+        private static readonly FieldInfo TabGroupsField = typeof(ItemExchange).GetField("_tabGroups", Private);
+        private static readonly FieldInfo LegacyTabField =
+            typeof(ItemExchange).GetField("_currentCategoryTabIndex", Private);
+        private static readonly FieldInfo TabsCurrentField = typeof(Tabs).GetField("_currentTab", Private);
+        private static readonly PropertyInfo TabsCurrentProp = typeof(Tabs).GetProperty("CurrentTab", AnyInstance);
+        private static readonly MethodInfo TabsShowMethod = typeof(Tabs).GetMethod(
+            "ShowTab", Private, null, new Type[] { typeof(int), typeof(bool) }, null);
+        private static readonly MethodInfo TabsFinishFadeMethod = typeof(Tabs).GetMethod(
+            "FinishFade", Private, null, Type.EmptyTypes, null);
+
+        // Recipes (2026-12-22 moved _exchanges onto ExchangeTransaction _transaction)
+        private static readonly FieldInfo TransactionField = typeof(ItemExchange).GetField("_transaction", Private);
+        private static readonly FieldInfo TransactionRecipesField =
+            TransactionField == null ? null : TransactionField.FieldType.GetField("_exchanges", Private);
+        private static readonly FieldInfo LegacyRecipesField = typeof(ItemExchange).GetField("_exchanges", Private);
+
+        // Filter toggles (2026-12-22 removed public ExcludeEventItems/AllowFavoriteItems properties)
+        private static readonly FieldInfo ExcludeEventItemsField =
+            typeof(ItemExchange).GetField("_excludeEventItems", Private);
+        private static readonly FieldInfo AllowFavoriteItemsField =
+            typeof(ItemExchange).GetField("_allowAutoSlotFavorites", Private);
+        private static readonly PropertyInfo LegacyExcludeEventProp =
+            typeof(ItemExchange).GetProperty("ExcludeEventItems", AnyInstance);
+        private static readonly PropertyInfo LegacyAllowFavoriteProp =
+            typeof(ItemExchange).GetProperty("AllowFavoriteItems", AnyInstance);
+        private static readonly FieldInfo ToggleKeyField =
+            typeof(PlayerPrefsToggle).GetField("_playerPrefsKey", Private);
+        private static readonly FieldInfo ToggleDefaultField =
+            typeof(PlayerPrefsToggle).GetField("_defaultValue", Private);
+
+        // SteamItemRuntime (2026-12-22 replaced QualityCategoryWithInfo with ExchangeGroup and added CurrentlyInTrash)
+        private static readonly FieldInfo ItemExchangeGroupField =
+            typeof(SteamItemRuntime).GetField("ExchangeGroup", AnyInstance);
+        private static readonly FieldInfo ItemTrashField =
+            typeof(SteamItemRuntime).GetField("CurrentlyInTrash", AnyInstance);
+
+        // TrashCan guard (added in 2026-12-22)
+        private static readonly Type TrashCanType = typeof(ItemExchange).Assembly.GetType("Steam.TrashCan");
+        private static readonly FieldInfo TrashCanInstanceField =
+            TrashCanType == null ? null : TrashCanType.GetField("Instance", AnyStatic);
+        private static readonly FieldInfo TrashCanInModeField =
+            TrashCanType == null ? null : TrashCanType.GetField("InTrashMode", AnyInstance);
+
+        private static readonly FieldInfo GeneratorTagField =
+            typeof(SteamGenerator).GetField("_tagWithValue", Private);
+        private static readonly FieldInfo GeneratorEntriesField =
+            typeof(SteamGenerator).GetField("_bundleEntries", Private);
         private static readonly MethodInfo SteamInventoryPtrMethod = ResolveSteamInventoryPtrMethod();
+
         private static ItemExchange _exchange;
         private static CatInventory _inventory;
         private static Dictionary<SteamItemRuntime, long> _before;
@@ -73,12 +125,28 @@ namespace BongoHelper
         {
             if (Instance != null)
                 return;
-            if (BusyField == null || TabField == null || RecipesField == null
-                || SlotsField == null || PossibleField == null)
+            bool hasTab = (CategoryTabsField != null && (TabsCurrentProp != null || TabsCurrentField != null))
+                || LegacyTabField != null;
+            bool hasRecipes = (TransactionField != null && TransactionRecipesField != null)
+                || LegacyRecipesField != null;
+            bool hasExclude = ExcludeEventItemsField != null || LegacyExcludeEventProp != null;
+            bool hasFavorites = AllowFavoriteItemsField != null || LegacyAllowFavoriteProp != null;
+            if (BusyField == null || SlotsField == null || PossibleField == null
+                || !hasTab || !hasRecipes || !hasExclude || !hasFavorites)
                 throw new MissingFieldException("Native item exchange layout is unavailable.");
-            DuplicateExchangeV4 receiver = new DuplicateExchangeV4();
+            DuplicateExchangeV5 receiver = new DuplicateExchangeV5();
             _pin = GCHandle.Alloc(receiver, GCHandleType.Pinned);
             Instance = receiver;
+        }
+
+        private static bool IsUnityAlive(object obj)
+        {
+            if (obj == null)
+                return false;
+            UnityEngine.Object unityObj = obj as UnityEngine.Object;
+            if (!object.ReferenceEquals(unityObj, null) && unityObj == null)
+                return false;
+            return true;
         }
 
         private static bool Busy()
@@ -98,19 +166,162 @@ namespace BongoHelper
             return item.RuntimeData.GetTotalQuantity();
         }
 
-        private static bool EmoteGroup(SteamItemRuntime item)
+        private static long ItemInTrash(SteamItemRuntime item)
         {
-            return item.IsEmote || item.IsUiTheme;
+            if (ItemTrashField == null || item == null)
+                return 0L;
+            return (long)ItemTrashField.GetValue(item);
+        }
+
+        private static bool InTrashMode()
+        {
+            if (TrashCanInstanceField == null || TrashCanInModeField == null)
+                return false;
+            object trashCan = TrashCanInstanceField.GetValue(null);
+            if (!IsUnityAlive(trashCan))
+                return false;
+            return (bool)TrashCanInModeField.GetValue(trashCan);
+        }
+
+        private static int ItemGroup(SteamItemRuntime item)
+        {
+            if (item == null || item.IsConsumable)
+                return -1;
+            if (ItemExchangeGroupField != null)
+            {
+                int group = Convert.ToInt32(ItemExchangeGroupField.GetValue(item));
+                if (group == 1)
+                    return 0;
+                if (group == 2)
+                    return 1;
+                return -1;
+            }
+            if (item.IsCosmetic)
+                return 0;
+            if (item.IsEmote || item.IsUiTheme)
+                return 1;
+            return -1;
+        }
+
+        private static bool ReadToggle(FieldInfo toggleField, PropertyInfo legacyProperty, bool fallback)
+        {
+            if (toggleField != null)
+            {
+                PlayerPrefsToggle toggle = toggleField.GetValue(_exchange) as PlayerPrefsToggle;
+                if (!IsUnityAlive(toggle))
+                    return fallback;
+                if (ToggleKeyField != null)
+                {
+                    string key = ToggleKeyField.GetValue(toggle) as string;
+                    if (!string.IsNullOrEmpty(key))
+                    {
+                        bool defaultValue = ToggleDefaultField != null
+                            && (bool)ToggleDefaultField.GetValue(toggle);
+                        return UnityEngine.PlayerPrefs.GetInt(key, defaultValue ? 1 : 0) == 1;
+                    }
+                }
+                return toggle.Value;
+            }
+            if (legacyProperty != null)
+                return (bool)legacyProperty.GetValue(_exchange, null);
+            return fallback;
+        }
+
+        private static bool ExcludeEventItems()
+        {
+            return ReadToggle(ExcludeEventItemsField, LegacyExcludeEventProp, false);
+        }
+
+        private static bool AllowFavoriteItems()
+        {
+            return ReadToggle(AllowFavoriteItemsField, LegacyAllowFavoriteProp, false);
+        }
+
+        private static List<SteamTagExchange> GetRecipes()
+        {
+            if (TransactionField != null && TransactionRecipesField != null)
+            {
+                object transaction = TransactionField.GetValue(_exchange);
+                if (!IsUnityAlive(transaction))
+                    return null;
+                return TransactionRecipesField.GetValue(transaction) as List<SteamTagExchange>;
+            }
+            if (LegacyRecipesField != null)
+                return LegacyRecipesField.GetValue(_exchange) as List<SteamTagExchange>;
+            return null;
+        }
+
+        private static Tabs CategoryTabs()
+        {
+            Tabs tabs = CategoryTabsField == null ? null : CategoryTabsField.GetValue(_exchange) as Tabs;
+            if (IsUnityAlive(tabs))
+                return tabs;
+            return _inventory != null && IsUnityAlive(_inventory.Tabs) ? _inventory.Tabs : null;
+        }
+
+        private static void FinishTabFade()
+        {
+            Tabs tabs = CategoryTabs();
+            if (tabs != null && TabsFinishFadeMethod != null)
+                TabsFinishFadeMethod.Invoke(tabs, null);
+        }
+
+        private static int CurrentTab()
+        {
+            Tabs tabs = CategoryTabs();
+            if (tabs != null)
+            {
+                if (TabsCurrentProp != null)
+                    return (int)TabsCurrentProp.GetValue(tabs, null);
+                if (TabsCurrentField != null)
+                    return (int)TabsCurrentField.GetValue(tabs);
+            }
+            if (LegacyTabField != null)
+                return (int)LegacyTabField.GetValue(_exchange);
+            throw new MissingFieldException("Native exchange tab state is unavailable.");
+        }
+
+        private static int ResolveTargetTab(int group, int currentTab)
+        {
+            int wantedGroup = group == 0 ? 1 : 2;
+            IList tabGroups = TabGroupsField == null ? null : TabGroupsField.GetValue(_exchange) as IList;
+            if (tabGroups != null && tabGroups.Count > 0)
+            {
+                if (currentTab >= 0 && currentTab < tabGroups.Count
+                    && Convert.ToInt32(tabGroups[currentTab]) == wantedGroup)
+                    return currentTab;
+                for (int i = 0; i < tabGroups.Count; ++i)
+                    if (Convert.ToInt32(tabGroups[i]) == wantedGroup)
+                        return i;
+            }
+            if (group == 0 && currentTab >= 0 && currentTab <= 2)
+                return currentTab;
+            if (group == 1 && (currentTab == 3 || currentTab == 4))
+                return currentTab;
+            return group == 0 ? 0 : 3;
+        }
+
+        private static void SwitchTab(int tab)
+        {
+            Tabs tabs = CategoryTabs();
+            if (tabs == null)
+                return;
+            // Use ShowTab(tab, false) when available so DOTween fade does not delay _currentTab.
+            if (TabsShowMethod != null)
+                TabsShowMethod.Invoke(tabs, new object[] { tab, false });
+            else
+                tabs.OpenTab(tab);
         }
 
         private static bool Eligible(SteamItemRuntime item)
         {
             int quality = (int)item.QualityCategory;
-            return quality >= 0 && quality <= 3 && !item.IsConsumable
-                && (item.IsCosmetic || EmoteGroup(item))
-                && (!_exchange.ExcludeEventItems || !item.IsEventItem)
-                && (_exchange.AllowFavoriteItems || !item.IsFavorite)
-                && item.CurrentlyInExchangeSlot == 0;
+            return quality >= 0 && quality <= 3
+                && ItemGroup(item) >= 0
+                && (!ExcludeEventItems() || !item.IsEventItem)
+                && (AllowFavoriteItems() || !item.IsFavorite)
+                && item.CurrentlyInExchangeSlot == 0
+                && ItemInTrash(item) == 0;
         }
 
         private static string DefinitionProperty(int id, string name)
@@ -336,7 +547,7 @@ namespace BongoHelper
                 foreach (SteamItemRuntime item in _inventory.Items)
                 {
                     if (!Eligible(item) || (int)item.QualityCategory != quality
-                        || (EmoteGroup(item) ? 1 : 0) != group)
+                        || ItemGroup(item) != group)
                         continue;
                     if (!item.Data.HasTagWithValue(tag))
                         continue;
@@ -411,15 +622,21 @@ namespace BongoHelper
                     State = Blocked;
                     return;
                 }
+                if (InTrashMode())
+                {
+                    Message = "user_trash";
+                    State = Blocked;
+                    return;
+                }
                 foreach (SteamItemRuntime item in _inventory.Items)
-                    if (item.CurrentlyInExchangeSlot != 0)
+                    if (item.CurrentlyInExchangeSlot != 0 || ItemInTrash(item) != 0)
                     {
                         Message = "reserved_items";
                         State = Blocked;
                         return;
                     }
                 int cosmeticSpare, emoteSpare;
-                List<SteamTagExchange> recipes = (List<SteamTagExchange>)RecipesField.GetValue(_exchange);
+                List<SteamTagExchange> recipes = GetRecipes();
                 if (recipes == null)
                 {
                     Message = "exchange_definition_unavailable";
@@ -458,13 +675,15 @@ namespace BongoHelper
                 }
                 foreach (SteamItemRuntime item in _inventory.Items)
                     if ((int)item.QualityCategory == (int)plan[0].QualityCategory + 1
-                        && (EmoteGroup(item) ? 1 : 0) == group)
+                        && ItemGroup(item) == group)
                         _outputs[item] = Quantity(item);
-                _oldTab = (int)TabField.GetValue(_exchange);
-                _targetTab = group == 0 ? 0 : 3;
+                FinishTabFade();
+                _oldTab = CurrentTab();
+                _targetTab = ResolveTargetTab(group, _oldTab);
                 _opened = true;
                 _exchange.OpenExchange();
-                _inventory.Tabs.OpenTab(_targetTab);
+                if (_targetTab != _oldTab)
+                    SwitchTab(_targetTab);
                 foreach (SteamItemRuntime item in plan)
                     _exchange.SlotItem(item, 1);
 
@@ -504,21 +723,26 @@ namespace BongoHelper
 
         private static bool EligibleAfterSlot(SteamItemRuntime item)
         {
-            return (_exchange.AllowFavoriteItems || !item.IsFavorite)
-                && (!_exchange.ExcludeEventItems || !item.IsEventItem);
+            return (AllowFavoriteItems() || !item.IsFavorite)
+                && (!ExcludeEventItems() || !item.IsEventItem)
+                && ItemInTrash(item) == 0;
         }
 
         private static void ValidateSlots(List<SteamItemRuntime> plan)
         {
             List<ExchangeSlot> slots = (List<ExchangeSlot>)SlotsField.GetValue(_exchange);
-            if (slots.Count != 10 || (int)PossibleField.GetValue(_exchange) != 1 || Busy())
+            if (slots == null || slots.Count != 10 || (int)PossibleField.GetValue(_exchange) != 1 || Busy())
                 throw new InvalidOperationException("Native exchange did not prepare exactly one batch.");
+            int expectedGroup = ItemGroup(plan[0]);
+            if (expectedGroup < 0)
+                throw new InvalidOperationException("Native exchange plan group is invalid.");
             Dictionary<SteamItemRuntime, int> actual = new Dictionary<SteamItemRuntime, int>();
             foreach (ExchangeSlot slot in slots)
             {
                 SteamItemRuntime item = slot.ItemSlotted;
                 if (item == null || slot.SlottedAmount != 1
-                    || item.QualityCategoryWithInfo != plan[0].QualityCategoryWithInfo)
+                    || item.QualityCategory != plan[0].QualityCategory
+                    || ItemGroup(item) != expectedGroup)
                     throw new InvalidOperationException("Native exchange slots do not match the plan.");
                 if (!actual.ContainsKey(item))
                     actual[item] = 0;
@@ -600,7 +824,7 @@ namespace BongoHelper
         {
             if (!_opened || !SameOwners() || Busy())
                 return;
-            if (_exchange.IsVisible && (int)TabField.GetValue(_exchange) == _targetTab)
+            if (_exchange.IsVisible && CurrentTab() == _targetTab)
             {
                 if (!_submitted)
                     _exchange.UnslotAllItems();
@@ -608,7 +832,8 @@ namespace BongoHelper
                 if (!_exchange.HasItemsSlotted)
                 {
                     _exchange.CloseExchange();
-                    _inventory.Tabs.OpenTab(_oldTab);
+                    if (_oldTab != _targetTab)
+                        SwitchTab(_oldTab);
                 }
             }
             _opened = false;

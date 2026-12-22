@@ -1,6 +1,6 @@
 # BongoHelper（BongoCat 小助手）
 
-**By Lvv** · 当前版本：**v1.3.0**（2026-12-22）
+**By Lvv** · 当前版本：**v1.3.1**（2026-12-22）
 
 面向 Windows 平台 BongoCat（Steam AppID `3419430`，x64 Unity Mono）的免鼠标后台辅助工具。不占用宿主鼠标或键盘，游戏无需保持前台即可运行。
 
@@ -8,13 +8,13 @@
 
 ## 交付物
 
-当前版本本地构建输出位于 `dist/v1.3.0/`（默认不入 Git 仓库，可通过 `python build_exe.py` 重新生成）：
+当前版本本地构建输出位于 `dist/v1.3.1/`（默认不入 Git 仓库，可通过 `python build_exe.py` 重新生成）：
 
 | 文件 | 说明 |
 |---|---|
-| `dist/v1.3.0/bongo-gui-v1.3.0.exe` | 图形控制面板（无控制台窗口，含全部功能） |
-| `dist/v1.3.0/bongo-auto-v1.3.0.exe` | 命令行版（自动点击、自动开箱、解除冷却、只读状态） |
-| `dist/v1.3.0/SHA256SUMS.txt` | 交付物 SHA-256 校验清单 |
+| `dist/v1.3.1/bongo-gui-v1.3.1.exe` | 图形控制面板（无控制台窗口，含全部功能） |
+| `dist/v1.3.1/bongo-auto-v1.3.1.exe` | 命令行版（自动点击、自动开箱、解除冷却、只读状态） |
+| `dist/v1.3.1/SHA256SUMS.txt` | 交付物 SHA-256 校验清单 |
 
 ---
 
@@ -22,7 +22,7 @@
 
 ### 1. GUI 控制面板
 
-先启动 BongoCat，再运行 `dist/v1.3.0/bongo-gui-v1.3.0.exe`（或从源码执行 `python tools/bongo_gui.py`）。若提示权限不足，请右键以管理员身份运行。
+先启动 BongoCat，再运行 `dist/v1.3.1/bongo-gui-v1.3.1.exe`（或从源码执行 `python tools/bongo_gui.py`）。若提示权限不足，请右键以管理员身份运行。
 
 面板按 6 张功能卡组织（默认窗口 `1100×880`，最小 `920×620`）：
 
@@ -50,15 +50,15 @@
 
 ```powershell
 # 自动打鼓 + 自动开箱（持续运行）
-dist\v1.3.0\bongo-auto-v1.3.0.exe
+dist\v1.3.1\bongo-auto-v1.3.1.exe
 
 # 常用参数（同样适用于 python tools/bongo_auto.py）
-dist\v1.3.0\bongo-auto-v1.3.0.exe --no-open                    # 只打鼓
-dist\v1.3.0\bongo-auto-v1.3.0.exe --open-only                  # 只在开箱时补脉冲，不持续打鼓
-dist\v1.3.0\bongo-auto-v1.3.0.exe --rate 6 --simulate          # 仿真节奏，长期平均 6 次/秒
-dist\v1.3.0\bongo-auto-v1.3.0.exe --no-cooldown                # 跳过开箱倒计时
-dist\v1.3.0\bongo-auto-v1.3.0.exe --dry-run                    # 只读状态，不做任何操作
-dist\v1.3.0\bongo-auto-v1.3.0.exe --version
+dist\v1.3.1\bongo-auto-v1.3.1.exe --no-open                    # 只打鼓
+dist\v1.3.1\bongo-auto-v1.3.1.exe --open-only                  # 只在开箱时补脉冲，不持续打鼓
+dist\v1.3.1\bongo-auto-v1.3.1.exe --rate 6 --simulate          # 仿真节奏，长期平均 6 次/秒
+dist\v1.3.1\bongo-auto-v1.3.1.exe --no-cooldown                # 跳过开箱倒计时
+dist\v1.3.1\bongo-auto-v1.3.1.exe --dry-run                    # 只读状态，不做任何操作
+dist\v1.3.1\bongo-auto-v1.3.1.exe --version
 ```
 
 此外源码中保留纯点击无注入命令行脚本 `python tools/bongo_autopick.py`（支持 `--rate`、`--simulate`、`--taps`、`--once`、`--duration`）。
@@ -71,7 +71,7 @@ dist\v1.3.0\bongo-auto-v1.3.0.exe --version
 - **主线程开箱与送礼**：`tools/bongo_core.py` 与 `tools/bongo_engine.py` 在运行时解析 Mono 元数据并生成 x64 跳板（keystone），借用 `GlobalKeyHook.OnKeyPressed` 委托在 Unity 主线程安全调用 `Shop.OnClick` / `OpenChestForMember.OnClicked`；程序退出时恢复原委托入口。
 - **托管伴生组件（`tools/managed/`）**：
   - `BongoMatchmaking.dll`（源码 `BongoMatchmaking.cs`）：封装 Steam 全球公开大厅查询，供「赛博活佛」随机选房。
-  - `BongoExchangeV4.dll`（源码 `BongoExchange.cs`）：在 Mono 内执行重复道具自动合成与 Steam 实时定义/标签预检。
+  - `BongoExchangeV5.dll`（源码 `BongoExchange.cs`）：在 Mono 内执行重复道具自动合成与 Steam 实时定义/标签预检。
   - `BongoArrange.dll`（源码 `BongoArrange.cs`）：在 Unity 主线程按弧长重采样排布创意阵型与点阵摆字，支持撤销快照与基于协程的成员变动静默自动重排。
   - `BongoChat.dll`（源码 `BongoChat.cs`）：订阅 Steam 房间聊天与进出房事件，通过 seqlock 环形缓冲区同步至 GUI 聊天面板与本地日志。
   - `BongoConsumable.dll`（源码 `BongoConsumable.cs`）：纯托管拦截表情轮盘消耗品按钮与雪球瞄准消耗路径，锁定期间使用不扣减 Steam 库存，关闭或退出自动还原。
@@ -106,7 +106,7 @@ python tools/managed/build_consumable.py
 python build_exe.py           # 同时构建 cli 与 gui；也可指定 cli 或 gui
 
 # 4. 校验打包产物（字节码等价、伴生 DLL 哈希、Windows 版本资源、图标、CLI 自检及 SHA256SUMS）
-python build/v1.3.0/verify_release.py
+python build/v1.3.1/verify_release.py
 ```
 
 升级版本时，修改 [`tools/bongo_version.py`](tools/bongo_version.py) 并同步更新根目录 [`version_info.txt`](version_info.txt)（需与 `build_exe.version_resource("gui")` 一致，`tools/test_version.py` 会校验）。
@@ -123,14 +123,14 @@ BongoHelper/
 ├── build_exe.py              # PyInstaller 双目标打包脚本
 ├── pytest.ini                # 显式测试收集清单（16 个自有测试文件）
 ├── version_info.txt          # 当前 GUI 版本资源镜像（与 test_version.py 对齐）
-├── docs/releases/            # 全版本发布说明归档（RELEASE_v1.1.0.md ~ RELEASE_v1.3.0.md）
+├── docs/releases/            # 全版本发布说明归档（RELEASE_v1.1.0.md ~ RELEASE_v1.3.1.md）
 ├── tools/                    # Python 源码、单元测试、icons (assets/) 与 C# 伴生组件 (managed/)
-├── dist/v1.3.0/              # 本地可执行交付物与 SHA256SUMS.txt（.gitignore 忽略）
-├── build/v1.3.0/             # 当前版本打包校验脚本、verification.json 与 version_info
+├── dist/v1.3.1/              # 本地可执行交付物与 SHA256SUMS.txt（.gitignore 忽略）
+├── build/v1.3.1/             # 当前版本打包校验脚本、verification.json 与 version_info
 └── analysis/                 # 本地历史逆向分析与排查归档（.gitignore 忽略）
 ```
 
-- 最新版本变更：[`docs/releases/RELEASE_v1.3.0.md`](docs/releases/RELEASE_v1.3.0.md)（及前期版本 [`RELEASE_v1.2.3.md`](docs/releases/RELEASE_v1.2.3.md)、[`RELEASE_v1.2.2.md`](docs/releases/RELEASE_v1.2.2.md)、[`RELEASE_v1.2.1.md`](docs/releases/RELEASE_v1.2.1.md)、[`RELEASE_v1.2.0.md`](docs/releases/RELEASE_v1.2.0.md)）
+- 最新版本变更：[`docs/releases/RELEASE_v1.3.1.md`](docs/releases/RELEASE_v1.3.1.md)（及前期版本 [`RELEASE_v1.3.0.md`](docs/releases/RELEASE_v1.3.0.md)、[`RELEASE_v1.2.3.md`](docs/releases/RELEASE_v1.2.3.md)、[`RELEASE_v1.2.2.md`](docs/releases/RELEASE_v1.2.2.md)、[`RELEASE_v1.2.1.md`](docs/releases/RELEASE_v1.2.1.md)、[`RELEASE_v1.2.0.md`](docs/releases/RELEASE_v1.2.0.md)）
 - 本地早期逆向原理档案（2026-10-23，v1.0–v1.1）：`analysis/BONGO_AUTOPICK.md`（若本地存在）
 
 ---

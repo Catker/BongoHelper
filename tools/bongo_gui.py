@@ -2099,6 +2099,7 @@ class Worker(threading.Thread):
                         detail = {
                             "inventory_loading": "库存刷新中，稍后检查",
                             "exchange_inactive": "等待游戏合成功能就绪",
+                            "user_trash": "检测到游戏内正在使用回收站，等待完成后继续",
                         }.get(reason, "检测到游戏内正在手动合成，等待完成后继续")
                         self._exchange_status(detail)
                 return True

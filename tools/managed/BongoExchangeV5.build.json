@@ -2,29 +2,29 @@
   "files": {
     "source": {
       "path": "tools/managed/BongoExchange.cs",
-      "sha256": "719739036ab395aab1fea457313c4d4a8aec6f3e51f83b8e785deaf41c638be3"
+      "sha256": "8430bf92eb99a8543fb87380abd599772b34bf21a999b5dbb083c1a1f0326cad"
     },
     "assembly": {
-      "path": "tools/managed/BongoExchangeV4.dll",
-      "sha256": "a5f1f7ed4ada0426998b27c2edac9499ce91b41de60dc55fd9284ecefe8fe21b"
+      "path": "tools/managed/BongoExchangeV5.dll",
+      "sha256": "bcd001ad0051720aa09e656752932a4ac2552a59a3ebd0698a1e5396a05880f3"
     }
   },
   "references": [
     {
       "path": "<BongoCat_Managed>/mscorlib.dll",
-      "sha256": "10c7cda5415d2ae8b300d59e33fcc8690e8303bfc86656b4bab2a2017a6bcc60"
+      "sha256": "597f5b31bf9ec48ee6952548b001bd75145446829dd8f44e7e7c1176b7eee1dc"
     },
     {
       "path": "<BongoCat_Managed>/Assembly-CSharp.dll",
-      "sha256": "30badb31a61225bb2379a525a338a71b0aab1815e13debb421ba5c554be84598"
+      "sha256": "9050f3d5be155ac99996b1f4509a090bfbb019555416bf074b409addd2cc4bbd"
     },
     {
       "path": "<BongoCat_Managed>/UnityEngine.CoreModule.dll",
-      "sha256": "e5e0949b535277367447e3486f8cda859c18a46201b006fff975c5b40628757b"
+      "sha256": "bde76a50c34762a4970dcd5d01ba110e9bcb4a5e87dd4f510a3e5a1aec889d14"
     },
     {
       "path": "<BongoCat_Managed>/Heathen.Steamworks.dll",
-      "sha256": "a893f401bd083129d56ab44e9974bf83593666bd35598783f2f0df0fb06a0bea"
+      "sha256": "e879d72caf1e12cd76b4eeb84a4d99362a0eb07da3a27ccc11fea486f4dd8fa0"
     },
     {
       "path": "<BongoCat_Managed>/com.rlabrecque.steamworks.net.dll",
@@ -42,7 +42,7 @@
     "/langversion:5",
     "/nostdlib+",
     "/define:BONGO_STRIPPED_CORELIB",
-    "/out:tools/managed/BongoExchangeV4.dll",
+    "/out:tools/managed/BongoExchangeV5.dll",
     "/reference:<BongoCat_Managed>/mscorlib.dll",
     "/reference:<BongoCat_Managed>/Assembly-CSharp.dll",
     "/reference:<BongoCat_Managed>/UnityEngine.CoreModule.dll",

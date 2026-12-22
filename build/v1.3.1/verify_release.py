@@ -1,4 +1,4 @@
-"""Verify packaged v1.3.0 executables, companions, versions, and published checksums without game access."""
+"""Verify packaged v1.3.1 executables, companions, versions, and published checksums without game access."""
 import argparse
 import hashlib
 import json
@@ -45,7 +45,7 @@ def verify_package(entry):
         assert code_shape(actual) == code_shape(expected), f"stale code: {name}"
     for module, source_name in (
             ("BongoMatchmaking", "BongoMatchmaking.cs"),
-            ("BongoExchangeV4", "BongoExchange.cs"),
+            ("BongoExchangeV5", "BongoExchange.cs"),
             ("BongoArrange", "BongoArrange.cs"),
             ("BongoChat", "BongoChat.cs"),
             ("BongoConsumable", "BongoConsumable.cs")):

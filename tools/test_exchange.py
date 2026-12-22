@@ -81,12 +81,12 @@ class SnapshotTests(unittest.TestCase):
             reader.snapshot()
 
     def test_source_and_packaged_companion_paths_and_request(self):
-        expected = Path(X.__file__).parent / "managed" / "BongoExchangeV4.dll"
+        expected = Path(X.__file__).parent / "managed" / "BongoExchangeV5.dll"
         self.assertEqual(X.ManagedExchange.assembly_path(), expected)
         with patch.object(sys, "_MEIPASS", "bundle", create=True):
             self.assertEqual(X.ManagedExchange.assembly_path(),
-                             Path("bundle/managed/BongoExchangeV4.dll"))
-        self.assertEqual(X.ManagedExchange.CLASS, "DuplicateExchangeV4")
+                             Path("bundle/managed/BongoExchangeV5.dll"))
+        self.assertEqual(X.ManagedExchange.CLASS, "DuplicateExchangeV5")
         reader, _, base = self.reader()
         reader.handles["Run"] = {"member": 123}
         self.assertEqual(reader.request(), (123, base))
@@ -175,6 +175,17 @@ class ExchangeWorkerTests(unittest.TestCase):
         self.assertFalse(self.worker._exchange_loop({"shops": []}))
         self.assertEqual(self.names().count("arm_exchange"), 1)
         self.clock += 30
+        self.worker._exchange_loop({"shops": []})
+        self.assertEqual(self.names().count("arm_exchange"), 2)
+
+    def test_trash_mode_blocks_exchange_with_dedicated_status_and_retries(self):
+        self.start()
+        self.receipt(X.BLOCKED, serial=1, Submitted=0, message="user_trash")
+        self.assertFalse(self.worker.exchange_pending)
+        self.assertTrue(self.worker.opts["exchange"])
+        self.assertTrue(any("回收站" in event["text"]
+                            for event in self.events() if event["kind"] == "exchange_log"))
+        self.clock += 5
         self.worker._exchange_loop({"shops": []})
         self.assertEqual(self.names().count("arm_exchange"), 2)
 
