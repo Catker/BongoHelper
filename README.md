@@ -118,6 +118,7 @@ python build/v1.3.0/verify_release.py
 ```text
 BongoHelper/
 ├── AGENTS.md                 # AI Agent 协作规则与当前项目状态入口
+├── LICENSE                   # MIT 开源协议
 ├── README.md                 # 本文（使用说明、架构概览与构建流程）
 ├── build_exe.py              # PyInstaller 双目标打包脚本
 ├── pytest.ini                # 显式测试收集清单（16 个自有测试文件）
@@ -131,3 +132,12 @@ BongoHelper/
 
 - 最新版本变更：[`docs/releases/RELEASE_v1.3.0.md`](docs/releases/RELEASE_v1.3.0.md)（及前期版本 [`RELEASE_v1.2.3.md`](docs/releases/RELEASE_v1.2.3.md)、[`RELEASE_v1.2.2.md`](docs/releases/RELEASE_v1.2.2.md)、[`RELEASE_v1.2.1.md`](docs/releases/RELEASE_v1.2.1.md)、[`RELEASE_v1.2.0.md`](docs/releases/RELEASE_v1.2.0.md)）
 - 本地早期逆向原理档案（2026-10-23，v1.0–v1.1）：`analysis/BONGO_AUTOPICK.md`（若本地存在）
+
+---
+
+## 免责声明与开源协议
+
+- **非官方声明**：本项目为面向学习与技术交流的第三方开源辅助工具，与 *BongoCat*、其开发商 Irox Games 及 Valve / Steam 之间不存在任何隶属、合作、授权或背书关系。
+- **使用风险自担**：本工具涉及与运行中的本地游戏进程交互；因游戏后续版本更新、系统环境差异、不当使用或第三方平台政策调整所引发的任何程序异常、数据损失或账号风险，均由使用者自行评估并承担全部责任，作者不对任何直接或间接损失负责。
+- **合规边界**：请勿将本项目用于商业牟利、恶意干扰多人房间其他玩家体验或任何违反当地法律法规及平台服务条款的用途。如相关权利方认为本项目存在不妥之处，请通过 GitHub Issue 联系处理。
+- **开源协议**：本项目采用 [MIT License](LICENSE) 开源，软件按「现状（AS IS）」提供，不附带任何明示或暗示的担保。
