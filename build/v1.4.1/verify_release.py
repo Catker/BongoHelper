@@ -1,4 +1,4 @@
-"""Verify packaged v1.4.0 executables, companions, versions, and published checksums without game access."""
+"""Verify packaged v1.4.1 executables, companions, versions, and published checksums without game access."""
 import argparse
 import hashlib
 import json
@@ -47,7 +47,7 @@ def verify_package(entry):
             ("BongoMatchmaking", "BongoMatchmaking.cs"),
             ("BongoExchangeV5", "BongoExchange.cs"),
             ("BongoArrange", "BongoArrange.cs"),
-            ("BongoChat", "BongoChat.cs"),
+            ("BongoChatV2", "BongoChat.cs"),
             ("BongoConsumable", "BongoConsumable.cs"),
             ("BongoPawPass", "BongoPawPass.cs")):
         companions = [name for name in archive.toc

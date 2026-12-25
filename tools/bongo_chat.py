@@ -15,6 +15,18 @@ from bongo_matchmaking import ManagedMatchmaking
 KIND_CHAT = 1
 KIND_ENTER = 2
 KIND_LEAVE = 3
+KIND_MEMBER_JOIN = 4
+KIND_MEMBER_LEAVE = 5
+KIND_ROOM_NAME = 6
+KIND_MEMBER_NAME = 7
+
+VALID_KINDS = frozenset((
+    KIND_CHAT, KIND_ENTER, KIND_LEAVE,
+    KIND_MEMBER_JOIN, KIND_MEMBER_LEAVE,
+    KIND_ROOM_NAME, KIND_MEMBER_NAME,
+))
+MEMBER_EVENT_KINDS = frozenset((KIND_MEMBER_JOIN, KIND_MEMBER_LEAVE))
+METADATA_KINDS = frozenset((KIND_ROOM_NAME, KIND_MEMBER_NAME))
 
 MAX_FEED_BYTES = 1024 * 1024
 MAX_CHAT_RECORDS = 10000
@@ -40,7 +52,7 @@ def unescape_field(text: str) -> str:
 
 
 def parse_feed(raw: bytes) -> list[dict]:
-    """Parse UTF-8 tab-delimited chat feed emitted by RoomChatV1."""
+    """Parse UTF-8 tab-delimited chat feed emitted by RoomChatV2."""
     if not raw:
         return []
     text = raw.decode("utf-8", "replace")
@@ -59,7 +71,7 @@ def parse_feed(raw: bytes) -> list[dict]:
             sender_id_int = int(parts[4])
         except ValueError:
             continue
-        if seq <= 0 or kind not in (KIND_CHAT, KIND_ENTER, KIND_LEAVE):
+        if seq <= 0 or kind not in VALID_KINDS:
             continue
         if lobby_id < 0 or sender_id_int < 0:
             continue
@@ -100,17 +112,37 @@ def format_room_banner(entry: dict) -> str:
     label = room_label(entry.get("lobby_id", 0), entry.get("room_name", ""))
     kind = entry.get("kind")
     if kind == KIND_LEAVE:
-        return f"─── 离开房间：{label} ───"
+        return f"─── 你已离开房间：{label} ───"
     if entry.get("message") == "attached":
         return f"─── 当前所在房间：{label} ───"
-    return f"─── 进入房间：{label} ───"
+    return f"─── 你已进入房间：{label} ───"
+
+
+def member_event_action(entry: dict) -> str:
+    if entry.get("kind") == KIND_MEMBER_JOIN:
+        return "进入了房间"
+    reason = str(entry.get("message") or "").strip().lower()
+    if reason == "disconnected":
+        return "断线离开了房间"
+    if reason == "kicked":
+        return "被移出了房间"
+    if reason == "banned":
+        return "被封禁移出了房间"
+    return "离开了房间"
+
+
+def format_member_event(entry: dict) -> str:
+    return f"{sender_label(entry)} {member_event_action(entry)}"
 
 
 def format_chat_body(entry: dict) -> str:
-    if entry.get("kind") == KIND_CHAT:
+    kind = entry.get("kind")
+    if kind == KIND_CHAT:
         raw = str(entry.get("message", ""))
         text = raw.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
         return f"{sender_label(entry)}：{text}"
+    if kind in MEMBER_EVENT_KINDS:
+        return format_member_event(entry)
     return format_room_banner(entry)
 
 
@@ -122,26 +154,38 @@ def format_chat_record(entry: dict, *, include_date: bool = True) -> str:
     return f"[{stamp}] {format_chat_body(entry)}"
 
 
-def export_chat_text(entries: list[dict], *, exported_at: float | None = None) -> str:
+def export_chat_text(entries: list[dict], *, exported_at: float | None = None,
+                     include_member_events: bool = True) -> str:
     ts = time.time() if exported_at is None else exported_at
-    chat_count = sum(1 for item in entries if item.get("kind") == KIND_CHAT)
+    visible = [
+        item for item in entries
+        if item.get("kind") not in METADATA_KINDS
+        and (include_member_events or item.get("kind") not in MEMBER_EVENT_KINDS)
+    ]
+    chat_count = sum(1 for item in visible if item.get("kind") == KIND_CHAT)
     header = [
         "# BongoCat 房间聊天记录",
         f"# 导出时间：{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ts))}",
         f"# 共 {chat_count} 条聊天消息",
         "",
     ]
-    lines = [format_chat_record(item, include_date=True) for item in entries]
+    lines = [format_chat_record(item, include_date=True) for item in visible]
     return "\n".join(header + lines) + "\n"
 
 
 def export_chat_file(path: str | Path, entries: list[dict], *,
-                     exported_at: float | None = None) -> int:
+                     exported_at: float | None = None,
+                     include_member_events: bool = True) -> int:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    content = export_chat_text(entries, exported_at=exported_at)
+    content = export_chat_text(
+        entries, exported_at=exported_at,
+        include_member_events=include_member_events)
     target.write_text(content, encoding="utf-8")
-    return sum(1 for item in entries if item.get("kind") == KIND_CHAT)
+    return sum(
+        1 for item in entries
+        if item.get("kind") == KIND_CHAT
+    )
 
 
 class ChatLog:
@@ -165,7 +209,7 @@ class ChatLog:
         return self.handler is not None
 
     def write(self, entry: dict):
-        if self.handler is None:
+        if self.handler is None or entry.get("kind") in METADATA_KINDS:
             return
         ts = entry.get("timestamp")
         record = logging.LogRecord(
@@ -183,11 +227,11 @@ class ChatLog:
 
 
 class ManagedChat(ManagedMatchmaking):
-    """Read-only incremental bridge for BongoChat.dll (BongoHelper.RoomChatV1)."""
+    """Read-only incremental bridge for BongoChatV2.dll (BongoHelper.RoomChatV2)."""
 
-    ASSEMBLY = "BongoChat"
+    ASSEMBLY = "BongoChatV2"
     NAMESPACE = "BongoHelper"
-    CLASS = "RoomChatV1"
+    CLASS = "RoomChatV2"
     FIELDS = (
         "Instance", "Active", "Serial", "HeadSeq",
         "DroppedCount", "CurrentLobbyId", "FeedUtf8",

@@ -1951,6 +1951,9 @@ class HuntTests(unittest.TestCase):
         self.bridge.snapshot["spent"] += 1000
         self.tick()
         self.tick()
+        self.assertEqual(self.worker.hunt_phase, "leave")
+        self.assertFalse(self.worker.hunt_action)
+        self.tick(G.HUNT_LEAVE_DWELL + 0.1)
         self.assert_departure()
         self.assertEqual(self.worker.hunt_action, "leave")
         self.assertEqual(self.worker.gifts, 2)
@@ -2182,6 +2185,11 @@ class HuntTests(unittest.TestCase):
         self.bridge.snapshot["spent"] += 1000
         self.tick()
         self.tick()
+        self.assertEqual(self.worker.hunt_phase, "leave")
+        self.assertFalse(self.worker.hunt_action)
+        self.tick(G.HUNT_LEAVE_DWELL - 0.5)
+        self.assertFalse(self.worker.hunt_action)
+        self.tick(0.6)
         self.assert_departure()
         self.assertEqual(self.worker.hunt_action, "leave")
 
@@ -3904,6 +3912,9 @@ class HuntAutoPetsTests(unittest.TestCase):
         self.run_pets_send()
         self.assertIsNone(self.worker._pets_request)
         self.assertFalse(any(a > 1 for a in self.pipe.amounts))
+        self.assertEqual(self.worker.hunt_phase, "leave")
+        self.assertFalse(self.worker.hunt_action)
+        self.tick(G.HUNT_LEAVE_DWELL)
         self.assertEqual(self.worker.hunt_action, "leave")
 
         # Subtest B: all teammates leave within the normal 0.6s quiet window (before 2s cache expires).

@@ -24,9 +24,13 @@ class ChatCodecAndFormatTests(unittest.TestCase):
             "bad\tline",
             "3\t99\t1766370003000\t1\t2\t0\tR\tU\tinvalid_kind",
             "4\t1\t1766370004000\t109775241000012345\t76561198000000002\t1\tCat\\tRoom\tMe\t喵~",
+            "5\t4\t1766370005000\t109775241000012345\t76561198000000003\t0\tCat\\tRoom\tBob\t",
+            "6\t5\t1766370006000\t109775241000012345\t76561198000000003\t0\tCat\\tRoom\tBob\tdisconnected",
+            "7\t6\t1766370007000\t109775241000012345\t0\t0\t喵喵窝\t\t",
+            "8\t7\t1766370008000\t109775241000012345\t76561198000000004\t0\t喵喵窝\t新猫猫\t",
         ]).encode("utf-8")
         entries = C.parse_feed(raw)
-        self.assertEqual([e["seq"] for e in entries], [1, 2, 4])
+        self.assertEqual([e["seq"] for e in entries], [1, 2, 4, 5, 6, 7, 8])
         self.assertEqual(entries[0]["kind"], C.KIND_ENTER)
         self.assertEqual(entries[0]["room_name"], "Cat\tRoom")
         self.assertEqual(entries[0]["message"], "attached")
@@ -35,6 +39,14 @@ class ChatCodecAndFormatTests(unittest.TestCase):
         self.assertFalse(entries[1]["is_me"])
         self.assertTrue(entries[2]["is_me"])
         self.assertEqual(entries[2]["sender_id"], "76561198000000002")
+        self.assertEqual(entries[3]["kind"], C.KIND_MEMBER_JOIN)
+        self.assertEqual(entries[3]["sender_name"], "Bob")
+        self.assertEqual(entries[4]["kind"], C.KIND_MEMBER_LEAVE)
+        self.assertEqual(entries[4]["message"], "disconnected")
+        self.assertEqual(entries[5]["kind"], C.KIND_ROOM_NAME)
+        self.assertEqual(entries[5]["room_name"], "喵喵窝")
+        self.assertEqual(entries[6]["kind"], C.KIND_MEMBER_NAME)
+        self.assertEqual(entries[6]["sender_name"], "新猫猫")
         self.assertEqual(C.parse_feed(b""), [])
 
     def test_labels_banners_and_single_line_formatting(self):
@@ -48,12 +60,48 @@ class ChatCodecAndFormatTests(unittest.TestCase):
                          "玩家(099999)")
         self.assertEqual(C.sender_label({"sender_name": "", "sender_id": "", "is_me": True}), "未知玩家（我）")
 
-        self.assertIn("当前所在房间", C.format_room_banner(
+        self.assertIn("当前所在房间：客厅", C.format_room_banner(
             {"kind": C.KIND_ENTER, "lobby_id": 123456, "room_name": "客厅", "message": "attached"}))
-        self.assertIn("进入房间", C.format_room_banner(
+        self.assertIn("你已进入房间：客厅", C.format_room_banner(
             {"kind": C.KIND_ENTER, "lobby_id": 123456, "room_name": "客厅", "message": ""}))
-        self.assertIn("离开房间", C.format_room_banner(
+        self.assertIn("你已离开房间：客厅", C.format_room_banner(
             {"kind": C.KIND_LEAVE, "lobby_id": 123456, "room_name": "客厅", "message": ""}))
+
+        self.assertEqual(C.format_chat_body({
+            "kind": C.KIND_MEMBER_JOIN,
+            "sender_name": "Alice",
+            "sender_id": "76561198000000001",
+            "is_me": False,
+            "message": "",
+        }), "Alice 进入了房间")
+        self.assertEqual(C.format_chat_body({
+            "kind": C.KIND_MEMBER_LEAVE,
+            "sender_name": "Bob",
+            "sender_id": "76561198000000002",
+            "is_me": False,
+            "message": "",
+        }), "Bob 离开了房间")
+        self.assertEqual(C.format_chat_body({
+            "kind": C.KIND_MEMBER_LEAVE,
+            "sender_name": "Bob",
+            "sender_id": "76561198000000002",
+            "is_me": False,
+            "message": "disconnected",
+        }), "Bob 断线离开了房间")
+        self.assertEqual(C.format_chat_body({
+            "kind": C.KIND_MEMBER_LEAVE,
+            "sender_name": "Bob",
+            "sender_id": "76561198000000002",
+            "is_me": False,
+            "message": "kicked",
+        }), "Bob 被移出了房间")
+        self.assertEqual(C.format_chat_body({
+            "kind": C.KIND_MEMBER_LEAVE,
+            "sender_name": "",
+            "sender_id": "76561198000000009",
+            "is_me": False,
+            "message": "banned",
+        }), "玩家(000009) 被封禁移出了房间")
 
         body = C.format_chat_body({
             "kind": C.KIND_CHAT,
@@ -68,12 +116,18 @@ class ChatCodecAndFormatTests(unittest.TestCase):
             {"seq": 1, "kind": C.KIND_ENTER, "timestamp": 1766370000.0,
              "lobby_id": 100001, "sender_id": "", "is_me": False,
              "room_name": "测试房间", "sender_name": "", "message": ""},
-            {"seq": 2, "kind": C.KIND_CHAT, "timestamp": 1766370005.0,
+            {"seq": 2, "kind": C.KIND_MEMBER_JOIN, "timestamp": 1766370002.0,
+             "lobby_id": 100001, "sender_id": "76561198000000001", "is_me": False,
+             "room_name": "测试房间", "sender_name": "小猫", "message": ""},
+            {"seq": 3, "kind": C.KIND_CHAT, "timestamp": 1766370005.0,
              "lobby_id": 100001, "sender_id": "76561198000000001", "is_me": False,
              "room_name": "测试房间", "sender_name": "小猫", "message": "晚上好！"},
-            {"seq": 3, "kind": C.KIND_CHAT, "timestamp": 1766370010.0,
+            {"seq": 4, "kind": C.KIND_CHAT, "timestamp": 1766370010.0,
              "lobby_id": 100001, "sender_id": "76561198000000002", "is_me": True,
              "room_name": "测试房间", "sender_name": "房主", "message": "你好呀"},
+            {"seq": 5, "kind": C.KIND_ROOM_NAME, "timestamp": 1766370011.0,
+             "lobby_id": 100001, "sender_id": "", "is_me": False,
+             "room_name": "测试房间", "sender_name": "", "message": ""},
         ]
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -93,9 +147,18 @@ class ChatCodecAndFormatTests(unittest.TestCase):
             self.assertEqual(count, 2)
             exported = out_file.read_text(encoding="utf-8")
             self.assertIn("共 2 条聊天消息", exported)
-            self.assertIn("进入房间：测试房间", exported)
+            self.assertIn("你已进入房间：测试房间", exported)
+            self.assertIn("小猫 进入了房间", exported)
             self.assertIn("小猫：晚上好！", exported)
             self.assertIn("房主（我）：你好呀", exported)
+
+            filtered_file = folder / "export" / "room_no_members.txt"
+            C.export_chat_file(
+                filtered_file, entries, exported_at=1766370060.0,
+                include_member_events=False)
+            exported_no_members = filtered_file.read_text(encoding="utf-8")
+            self.assertNotIn("小猫 进入了房间", exported_no_members)
+            self.assertIn("小猫：晚上好！", exported_no_members)
 
             # Read-only / invalid folder path degrades cleanly without raising.
             blocked = folder / "not-a-dir"
@@ -133,14 +196,14 @@ class ManagedChatTests(unittest.TestCase):
         return reader, proc, base, static, feed_arr
 
     def test_companion_path_and_missing_dll_error(self):
-        expected = Path(C.__file__).parent / "managed" / "BongoChat.dll"
+        expected = Path(C.__file__).parent / "managed" / "BongoChatV2.dll"
         self.assertEqual(C.ManagedChat.assembly_path(), expected)
         with patch.object(sys, "_MEIPASS", "bundle", create=True):
             self.assertEqual(C.ManagedChat.assembly_path(),
-                             Path("bundle/managed/BongoChat.dll"))
+                             Path("bundle/managed/BongoChatV2.dll"))
         reader = C.ManagedChat(Mock(), Mock())
         with patch.object(C.ManagedChat, "assembly_path",
-                          return_value=Path("__nonexistent__/BongoChat.dll")):
+                          return_value=Path("__nonexistent__/BongoChatV2.dll")):
             with self.assertRaisesRegex(RuntimeError, "chat module is missing"):
                 reader.load()
 
@@ -228,31 +291,40 @@ class WorkerChatTests(unittest.TestCase):
                     {"seq": 1, "kind": C.KIND_ENTER, "timestamp": 1000.0,
                      "lobby_id": 111, "sender_id": "", "is_me": False,
                      "room_name": "猫咪客厅", "sender_name": "", "message": "attached"},
-                    {"seq": 2, "kind": C.KIND_CHAT, "timestamp": 1001.0,
+                    {"seq": 2, "kind": C.KIND_MEMBER_JOIN, "timestamp": 1000.5,
+                     "lobby_id": 111, "sender_id": "10", "is_me": False,
+                     "room_name": "猫咪客厅", "sender_name": "Alice", "message": ""},
+                    {"seq": 3, "kind": C.KIND_CHAT, "timestamp": 1001.0,
                      "lobby_id": 111, "sender_id": "10", "is_me": False,
                      "room_name": "猫咪客厅", "sender_name": "Alice", "message": "hello"},
                 ],
             },
             {
                 "identity": (100, 500),
-                "head_seq": 5,
+                "head_seq": 8,
                 "entries": [
-                    {"seq": 3, "kind": C.KIND_LEAVE, "timestamp": 1002.0,
+                    {"seq": 4, "kind": C.KIND_LEAVE, "timestamp": 1002.0,
                      "lobby_id": 111, "sender_id": "", "is_me": False,
                      "room_name": "猫咪客厅", "sender_name": "", "message": ""},
-                    {"seq": 4, "kind": C.KIND_ENTER, "timestamp": 1003.0,
+                    {"seq": 5, "kind": C.KIND_ENTER, "timestamp": 1003.0,
                      "lobby_id": 222, "sender_id": "", "is_me": False,
                      "room_name": "空房间", "sender_name": "", "message": ""},
-                    {"seq": 5, "kind": C.KIND_ENTER, "timestamp": 1004.0,
+                    {"seq": 6, "kind": C.KIND_MEMBER_JOIN, "timestamp": 1003.5,
+                     "lobby_id": 222, "sender_id": "19", "is_me": False,
+                     "room_name": "空房间", "sender_name": "路人", "message": ""},
+                    {"seq": 7, "kind": C.KIND_ROOM_NAME, "timestamp": 1003.6,
+                     "lobby_id": 222, "sender_id": "", "is_me": False,
+                     "room_name": "空房间", "sender_name": "", "message": ""},
+                    {"seq": 8, "kind": C.KIND_ENTER, "timestamp": 1004.0,
                      "lobby_id": 333, "sender_id": "", "is_me": False,
                      "room_name": "热闹房间", "sender_name": "", "message": ""},
                 ],
             },
             {
                 "identity": (100, 500),
-                "head_seq": 6,
+                "head_seq": 9,
                 "entries": [
-                    {"seq": 6, "kind": C.KIND_CHAT, "timestamp": 1005.0,
+                    {"seq": 9, "kind": C.KIND_CHAT, "timestamp": 1005.0,
                      "lobby_id": 333, "sender_id": "20", "is_me": False,
                      "room_name": "热闹房间", "sender_name": "Bob", "message": "谢谢送箱！"},
                 ],
@@ -262,10 +334,11 @@ class WorkerChatTests(unittest.TestCase):
 
         self.worker._tick()
         chat_evts = [e["entry"] for e in self.events() if e["kind"] == "chat"]
-        self.assertEqual([e["kind"] for e in chat_evts], [C.KIND_ENTER, C.KIND_CHAT])
-        self.assertEqual(chat_evts[1]["message"], "hello")
+        self.assertEqual([e["kind"] for e in chat_evts], [C.KIND_ENTER, C.KIND_MEMBER_JOIN, C.KIND_CHAT])
+        self.assertEqual(chat_evts[1]["sender_name"], "Alice")
+        self.assertEqual(chat_evts[2]["message"], "hello")
 
-        # Enable cyber-buddha hunt: empty room enter/leave events are suppressed.
+        # Enable cyber-buddha hunt: empty room enter/leave and member churn are suppressed.
         self.worker.set_opt(hunt=True)
         self.worker._chat_last_poll = -float("inf")
         self.worker._poll_chat()
@@ -371,19 +444,38 @@ class GuiChatTabTests(unittest.TestCase):
                 self.assertFalse(app._export_btn_packed)
                 self.assertTrue(app._chat_has_placeholder)
 
-                # Room enter does NOT raise chat unread indicator; chat message DOES.
+                # Room enter with empty room name, then member join with empty name; neither raises unread.
                 app._handle({"kind": "chat", "entry": {
                     "seq": 1, "kind": C.KIND_ENTER, "timestamp": 1766370000.0,
-                    "lobby_id": 1001, "sender_id": "", "is_me": False,
-                    "room_name": "大厅A", "sender_name": "", "message": "attached",
+                    "lobby_id": 109775241000511234, "sender_id": "", "is_me": False,
+                    "room_name": "", "sender_name": "", "message": "attached",
+                }})
+                app._handle({"kind": "chat", "entry": {
+                    "seq": 2, "kind": C.KIND_MEMBER_JOIN, "timestamp": 1766370002.0,
+                    "lobby_id": 109775241000511234, "sender_id": "76561198000000009", "is_me": False,
+                    "room_name": "", "sender_name": "", "message": "",
                 }})
                 self.assertFalse(app._chat_unread)
                 self.assertEqual(app._chat_count, 0)
                 self.assertFalse(app._chat_has_placeholder)
+                before_backfill = app.chat_log.get("1.0", "end-1c")
+                self.assertIn("当前所在房间：房间 #511234", before_backfill)
+                self.assertIn("玩家(000009) 进入了房间", before_backfill)
 
+                # Delayed room-name and member-name metadata backfills both UI and records in place.
                 app._handle({"kind": "chat", "entry": {
-                    "seq": 2, "kind": C.KIND_CHAT, "timestamp": 1766370005.0,
-                    "lobby_id": 1001, "sender_id": "76561198000000001", "is_me": False,
+                    "seq": 3, "kind": C.KIND_ROOM_NAME, "timestamp": 1766370003.0,
+                    "lobby_id": 109775241000511234, "sender_id": "", "is_me": False,
+                    "room_name": "大厅A", "sender_name": "", "message": "",
+                }})
+                app._handle({"kind": "chat", "entry": {
+                    "seq": 4, "kind": C.KIND_MEMBER_NAME, "timestamp": 1766370004.0,
+                    "lobby_id": 109775241000511234, "sender_id": "76561198000000009", "is_me": False,
+                    "room_name": "大厅A", "sender_name": "小橘", "message": "",
+                }})
+                app._handle({"kind": "chat", "entry": {
+                    "seq": 5, "kind": C.KIND_CHAT, "timestamp": 1766370005.0,
+                    "lobby_id": 109775241000511234, "sender_id": "76561198000000009", "is_me": False,
                     "room_name": "大厅A", "sender_name": "小橘", "message": "开箱啦",
                 }})
                 self.assertTrue(app._chat_unread)
@@ -400,20 +492,36 @@ class GuiChatTabTests(unittest.TestCase):
                 self.assertNotIn("●", app.tab_chat_btn.cget("text"))
                 displayed = app.chat_log.get("1.0", "end-1c")
                 self.assertIn("当前所在房间：大厅A", displayed)
+                self.assertNotIn("房间 #511234", displayed)
+                self.assertIn("小橘 进入了房间", displayed)
+                self.assertNotIn("玩家(000009)", displayed)
                 self.assertIn("小橘：开箱啦", displayed)
+
+                # Toggling member join/leave off hides those lines without losing chat, and toggling back restores them.
+                app._toggle_chat_members()
+                self.assertEqual(app.chat_members_btn.cget("text"), "成员进出：关")
+                hidden = app.chat_log.get("1.0", "end-1c")
+                self.assertNotIn("小橘 进入了房间", hidden)
+                self.assertIn("小橘：开箱啦", hidden)
+                app._toggle_chat_members()
+                self.assertEqual(app.chat_members_btn.cget("text"), "成员进出：开")
+                restored = app.chat_log.get("1.0", "end-1c")
+                self.assertIn("小橘 进入了房间", restored)
 
                 # Receiving an exchange log while on chat tab still lights up exchange unread dot.
                 app._handle({"kind": "exchange_log", "text": "合成成功", "level": "good"})
                 self.assertTrue(app._exchange_unread)
                 self.assertIn("●", app.tab_exchange_btn.cget("text"))
 
-                # Export writes UTF-8 text file via save dialog.
+                # Export writes UTF-8 text file via save dialog with backfilled room & member names.
                 export_path = folder / "saved_chat.txt"
                 with patch("tkinter.filedialog.asksaveasfilename",
                            return_value=str(export_path)):
                     app._export_chat_log()
                 self.assertTrue(export_path.is_file())
                 saved_text = export_path.read_text(encoding="utf-8")
+                self.assertIn("当前所在房间：大厅A", saved_text)
+                self.assertIn("小橘 进入了房间", saved_text)
                 self.assertIn("小橘：开箱啦", saved_text)
                 self.assertIn("共 1 条聊天消息", saved_text)
 

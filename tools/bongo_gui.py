@@ -42,9 +42,17 @@ from bongo_chat import (
     KIND_CHAT,
     KIND_ENTER,
     KIND_LEAVE,
+    KIND_MEMBER_JOIN,
+    KIND_MEMBER_LEAVE,
+    KIND_MEMBER_NAME,
+    KIND_ROOM_NAME,
     MAX_CHAT_RECORDS,
+    MEMBER_EVENT_KINDS,
+    METADATA_KINDS,
     export_chat_file,
     format_room_banner,
+    member_event_action,
+    room_label,
     sender_label,
 )
 from bongo_consumable import (
@@ -130,6 +138,7 @@ HUNT_JOIN_TIMEOUT = 25.0
 HUNT_RETRY = 15.0
 HUNT_STALL_TIMEOUT = 15.0
 HUNT_IDLE_TIMEOUT = 45.0
+HUNT_LEAVE_DWELL = 3.0
 EXCHANGE_STALL_AFTER = 120.0
 EXCHANGE_STALL_REMINDER = 60.0
 CHAT_POLL_INTERVAL = 0.35
@@ -329,6 +338,7 @@ class Worker(threading.Thread):
         self.hunt_loaded_at = None
         self.hunt_idle_at = None
         self.hunt_gifts_before = 0
+        self.hunt_last_gift_at = None
         self.hunt_flags = {}
         self.hunt_progress_at = 0.0
         self.hunt_pets_cooldown_until = 0.0
@@ -1241,6 +1251,7 @@ class Worker(threading.Thread):
         self.hunt_loaded_at = None
         self.hunt_loading_since = None
         self.hunt_idle_at = None
+        self.hunt_last_gift_at = None
         self.hunt_flags.clear()
         self.hunt_pets_cooldown_until = 0.0
         self.hunt_pets_streak = 0
@@ -1260,6 +1271,7 @@ class Worker(threading.Thread):
         self.hunt_loaded_at = None
         self.hunt_idle_at = None
         self.hunt_gifts_before = self.gifts
+        self.hunt_last_gift_at = None
         self.hunt_flags.clear()
         self.hunt_pets_streak = 0
         self.hunt_pets_reserved = False
@@ -1553,6 +1565,10 @@ class Worker(threading.Thread):
                 if not self.opts["hunt"] or self.stop_flag.is_set():
                     return True
             action = self.hunt_phase
+            if action == "leave" and self.hunt_last_gift_at is not None:
+                if now - self.hunt_last_gift_at < HUNT_LEAVE_DWELL:
+                    self._hunt_note("等待送箱同步后再换房…", log=False)
+                    return True
             if action == "join":
                 if self.hunt_target and now - self.hunt_picker.updated_at >= POOL_TTL:
                     self.hunt_target = 0
@@ -2463,7 +2479,7 @@ class Worker(threading.Thread):
                 elif spent > 0:
                     if self.hunt_phase == "gifting" and self.gift_target is not None:
                         self.hunt_seen.add(self.gift_target[:2])
-                        self.hunt_progress_at = self.hunt_idle_at = time.monotonic()
+                        self.hunt_progress_at = self.hunt_idle_at = self.hunt_last_gift_at = time.monotonic()
                         self.hunt_pets_streak = 0
                         self.hunt_pets_reserved = False
                     self.gift_target = None
@@ -2624,6 +2640,10 @@ class Worker(threading.Thread):
                         self._chat_last_banner_lobby = 0
                     continue
                 self._chat_last_banner_lobby = lobby_id if kind == KIND_ENTER else 0
+                self.emit("chat", entry=entry)
+            elif kind in MEMBER_EVENT_KINDS or kind in METADATA_KINDS:
+                if hunting:
+                    continue
                 self.emit("chat", entry=entry)
             elif kind == KIND_CHAT:
                 if lobby_id and lobby_id != self._chat_last_banner_lobby:
@@ -5565,10 +5585,24 @@ class App:
         self.var_follow_log = tk.BooleanVar(value=True)
         self.var_follow_exchange_log = tk.BooleanVar(value=True)
         self.var_follow_chat_log = tk.BooleanVar(value=True)
+        self.var_show_chat_members = tk.BooleanVar(value=True)
         self._run_log_frame, self.log = self._create_log_widget(self._log_body)
         self._exchange_log_frame, self.exchange_log = self._create_log_widget(self._log_body)
-        self._chat_log_frame, self.chat_log = self._create_log_widget(self._log_body)
+        self._chat_log_frame = tk.Frame(self._log_body, bg=PANEL)
+        chat_subbar = tk.Frame(self._chat_log_frame, bg=PANEL)
+        chat_subbar.pack(fill="x", padx=10, pady=(6, 5))
+        self.chat_members_btn = tk.Button(
+            chat_subbar, text="成员进出：开", command=self._toggle_chat_members,
+            bg=ACCENT_SOFT, fg=ACCENT_TEXT, activebackground=ROW_HOVER,
+            activeforeground=FG, font=FONT_S, bd=0, padx=8, pady=3,
+            cursor="hand2")
+        self.chat_members_btn.pack(side="left")
+        tk.Frame(self._chat_log_frame, bg=BORDER, height=1).pack(fill="x")
+        chat_log_inner, self.chat_log = self._create_log_widget(self._chat_log_frame)
+        chat_log_inner.pack(fill="both", expand=True)
         self.chat_log.tag_configure("room", foreground=MUTED)
+        self.chat_log.tag_configure("member_name", foreground=FG_SOFT)
+        self.chat_log.tag_configure("member_event", foreground=MUTED)
         self.chat_log.tag_configure("sender_other", foreground=ACCENT_TEXT, font=FONT_B)
         self.chat_log.tag_configure("sender_me", foreground=GOOD, font=FONT_B)
         self.chat_log.tag_configure("chat_text", foreground=FG)
@@ -5693,10 +5727,17 @@ class App:
             elif not is_chat and packed:
                 export_btn.pack_forget()
                 self._export_btn_packed = False
-            has_records = bool(getattr(self, "_chat_records", ()))
+            has_records = self._has_visible_chat_records()
             export_btn.configure(
                 state="normal" if has_records else "disabled",
                 fg=FG_SOFT if has_records else DIM)
+        members_btn = getattr(self, "chat_members_btn", None)
+        if members_btn is not None:
+            show_members = self._show_chat_members()
+            members_btn.configure(
+                text="成员进出：开" if show_members else "成员进出：关",
+                bg=ACCENT_SOFT if show_members else ROW,
+                fg=ACCENT_TEXT if show_members else MUTED)
 
     def _toggle_active_follow(self):
         if self._active_log_tab == "exchange":
@@ -5746,14 +5787,36 @@ class App:
         if btn is not None:
             try:
                 if btn.winfo_exists():
-                    has_records = bool(getattr(self, "_chat_records", ()))
+                    has_records = self._has_visible_chat_records()
                     btn.configure(text="导出", fg=FG_SOFT if has_records else DIM)
             except Exception:
                 pass
 
+    def _show_chat_members(self) -> bool:
+        var = getattr(self, "var_show_chat_members", None)
+        return True if var is None else bool(var.get())
+
+    def _has_visible_chat_records(self) -> bool:
+        show_members = self._show_chat_members()
+        for rec in getattr(self, "_chat_records", ()):
+            kind = rec.get("kind")
+            if kind in METADATA_KINDS:
+                continue
+            if not show_members and kind in MEMBER_EVENT_KINDS:
+                continue
+            return True
+        return False
+
+    def _toggle_chat_members(self):
+        var = getattr(self, "var_show_chat_members", None)
+        if var is not None:
+            var.set(not var.get())
+        self._rebuild_chat_log()
+        self._refresh_log_tabs()
+
     def _export_chat_log(self):
         records = list(getattr(self, "_chat_records", ()))
-        if not records:
+        if not self._has_visible_chat_records():
             return
         from tkinter import filedialog
         default_name = time.strftime("bongo-chat-%Y%m%d-%H%M%S.txt")
@@ -5767,7 +5830,8 @@ class App:
         if not chosen:
             return
         try:
-            count = export_chat_file(chosen, records)
+            count = export_chat_file(
+                chosen, records, include_member_events=self._show_chat_members())
         except OSError as exc:
             self._note(f"导出聊天记录失败：{exc}", "bad")
             return
@@ -6581,9 +6645,132 @@ class App:
         log.configure(state="disabled")
         self._chat_has_placeholder = True
 
+    @staticmethod
+    def _insert_chat_entry(log, entry: dict):
+        ts = entry.get("timestamp")
+        stamp = time.localtime(ts) if ts is not None else time.localtime()
+        log.insert("end", time.strftime("[%H:%M:%S] ", stamp), "timestamp")
+        kind = entry.get("kind")
+        if kind == KIND_CHAT:
+            raw = str(entry.get("message", ""))
+            clean = raw.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+            sender_tag = "sender_me" if entry.get("is_me") else "sender_other"
+            sid = str(entry.get("sender_id") or "").strip()
+            has_name = bool((entry.get("sender_name") or "").strip())
+            name_tags = (sender_tag,) if (has_name or not sid) else (sender_tag, f"sender_anon_{sid}")
+            log.insert("end", sender_label(entry), name_tags)
+            log.insert("end", "：", sender_tag)
+            log.insert("end", clean + "\n", "chat_text")
+        elif kind in MEMBER_EVENT_KINDS:
+            sid = str(entry.get("sender_id") or "").strip()
+            has_name = bool((entry.get("sender_name") or "").strip())
+            name_tags = ("member_name",) if (has_name or not sid) else ("member_name", f"sender_anon_{sid}")
+            log.insert("end", sender_label(entry), name_tags)
+            log.insert("end", f" {member_event_action(entry)}\n", "member_event")
+        else:
+            lobby_id = int(entry.get("lobby_id", 0) or 0)
+            has_room = bool((entry.get("room_name") or "").strip())
+            room_tags = ("room",) if (has_room or not lobby_id) else ("room", f"room_anon_{lobby_id}")
+            log.insert("end", format_room_banner(entry) + "\n", room_tags)
+
+    def _apply_room_name_update(self, entry: dict):
+        lobby_id = int(entry.get("lobby_id", 0) or 0)
+        new_name = " ".join((entry.get("room_name") or "").strip().split())
+        if not lobby_id or not new_name:
+            return
+        records = getattr(self, "_chat_records", None) or ()
+        for rec in reversed(records):
+            if int(rec.get("lobby_id", 0) or 0) != lobby_id:
+                break
+            if not (rec.get("room_name") or "").strip():
+                rec["room_name"] = new_name
+        log = getattr(self, "chat_log", None)
+        if log is None:
+            return
+        tag = f"room_anon_{lobby_id}"
+        ranges = log.tag_ranges(tag)
+        if not ranges:
+            return
+        fallback = room_label(lobby_id, "")
+        resolved = room_label(lobby_id, new_name)
+        log.configure(state="normal")
+        for idx in range(len(ranges) - 2, -1, -2):
+            start, end = ranges[idx], ranges[idx + 1]
+            existing = log.get(start, end)
+            updated = existing.replace(fallback, resolved)
+            if updated != existing:
+                log.delete(start, end)
+                log.insert(start, updated, ("room",))
+            else:
+                log.tag_remove(tag, start, end)
+        log.configure(state="disabled")
+
+    def _apply_member_name_update(self, entry: dict):
+        sender_id = str(entry.get("sender_id") or "").strip()
+        new_name = " ".join((entry.get("sender_name") or "").strip().split())
+        if not sender_id or not new_name:
+            return
+        records = getattr(self, "_chat_records", None) or ()
+        for rec in records:
+            if str(rec.get("sender_id") or "").strip() == sender_id and not (rec.get("sender_name") or "").strip():
+                rec["sender_name"] = new_name
+        log = getattr(self, "chat_log", None)
+        if log is None:
+            return
+        tag = f"sender_anon_{sender_id}"
+        ranges = log.tag_ranges(tag)
+        if not ranges:
+            return
+        log.configure(state="normal")
+        for idx in range(len(ranges) - 2, -1, -2):
+            start, end = ranges[idx], ranges[idx + 1]
+            keep_tags = tuple(t for t in log.tag_names(start) if t not in (tag, "sel"))
+            is_me = "sender_me" in keep_tags
+            resolved = sender_label({
+                "sender_id": sender_id,
+                "sender_name": new_name,
+                "is_me": is_me,
+            })
+            log.delete(start, end)
+            log.insert(start, resolved, keep_tags)
+        log.configure(state="disabled")
+
+    def _rebuild_chat_log(self):
+        log = getattr(self, "chat_log", None)
+        if log is None:
+            return
+        records = getattr(self, "_chat_records", None) or ()
+        if not records and getattr(self, "_chat_has_placeholder", False):
+            return
+        follow = getattr(self, "var_follow_chat_log", None)
+        following = (follow.get() if follow is not None else True) and log.yview()[1] >= 0.999
+        show_members = self._show_chat_members()
+        visible = [
+            rec for rec in records
+            if rec.get("kind") not in METADATA_KINDS
+            and (show_members or rec.get("kind") not in MEMBER_EVENT_KINDS)
+        ][-1000:]
+        log.configure(state="normal")
+        log.delete("1.0", "end")
+        self._chat_has_placeholder = False
+        for rec in visible:
+            self._insert_chat_entry(log, rec)
+        if following:
+            log.see("end")
+        log.configure(state="disabled")
+
     def _append_chat(self, entry: dict):
+        kind = entry.get("kind")
+        if kind == KIND_ROOM_NAME:
+            self._apply_room_name_update(entry)
+            return
+        if kind == KIND_MEMBER_NAME:
+            self._apply_member_name_update(entry)
+            return
+        is_member_event = kind in MEMBER_EVENT_KINDS
+        show_members = self._show_chat_members()
         chat_journal = getattr(self, "_chat_log", None)
-        if chat_journal is not None:
+        if chat_journal is not None and (not is_member_event or show_members):
             chat_journal.write(entry)
         records = getattr(self, "_chat_records", None)
         if records is None:
@@ -6591,6 +6778,8 @@ class App:
         records.append(dict(entry))
         if len(records) > MAX_CHAT_RECORDS:
             del records[:-MAX_CHAT_RECORDS]
+        if is_member_event and not show_members:
+            return
         log = getattr(self, "chat_log", None)
         follow = getattr(self, "var_follow_chat_log", None)
         if log is None:
@@ -6600,17 +6789,7 @@ class App:
         if getattr(self, "_chat_has_placeholder", False):
             log.delete("1.0", "end")
             self._chat_has_placeholder = False
-        ts = entry.get("timestamp")
-        stamp = time.localtime(ts) if ts is not None else time.localtime()
-        log.insert("end", time.strftime("[%H:%M:%S] ", stamp), "timestamp")
-        if entry.get("kind") == KIND_CHAT:
-            raw = str(entry.get("message", ""))
-            clean = raw.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
-            sender_tag = "sender_me" if entry.get("is_me") else "sender_other"
-            log.insert("end", f"{sender_label(entry)}：", sender_tag)
-            log.insert("end", clean + "\n", "chat_text")
-        else:
-            log.insert("end", format_room_banner(entry) + "\n", "room")
+        self._insert_chat_entry(log, entry)
         extra = int(log.index("end-1c").split(".")[0]) - 1001
         if extra > 0:
             log.delete("1.0", f"{extra + 1}.0")

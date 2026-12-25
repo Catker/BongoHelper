@@ -82,7 +82,7 @@ def verify_matchmaking() -> None:
             ("BongoMatchmaking", "BongoMatchmaking", "build_matchmaking.py"),
             ("BongoExchangeV5", "BongoExchange", "build_exchange.py"),
             ("BongoArrange", "BongoArrange", "build_arrange.py"),
-            ("BongoChat", "BongoChat", "build_chat.py"),
+            ("BongoChatV2", "BongoChat", "build_chat.py"),
             ("BongoConsumable", "BongoConsumable", "build_consumable.py"),
             ("BongoPawPass", "BongoPawPass", "build_pawpass.py")):
         metadata = json.loads((folder / f"{module}.build.json").read_text(encoding="utf-8"))
@@ -120,7 +120,7 @@ def build(key: str) -> int:
         "--add-data", str(ROOT / "tools" / "managed" / "BongoMatchmaking.dll") + ";managed",
         "--add-data", str(ROOT / "tools" / "managed" / "BongoExchangeV5.dll") + ";managed",
         "--add-data", str(ROOT / "tools" / "managed" / "BongoArrange.dll") + ";managed",
-        "--add-data", str(ROOT / "tools" / "managed" / "BongoChat.dll") + ";managed",
+        "--add-data", str(ROOT / "tools" / "managed" / "BongoChatV2.dll") + ";managed",
         "--add-data", str(ROOT / "tools" / "managed" / "BongoConsumable.dll") + ";managed",
         "--add-data", str(ROOT / "tools" / "managed" / "BongoPawPass.dll") + ";managed",
     ]

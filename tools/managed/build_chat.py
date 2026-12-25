@@ -10,7 +10,7 @@ from build_matchmaking import DEFAULT_MANAGED, HERE, build
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--managed-dir", type=Path, default=DEFAULT_MANAGED)
-    parser.add_argument("--output", type=Path, default=HERE / "BongoChat.dll")
+    parser.add_argument("--output", type=Path, default=HERE / "BongoChatV2.dll")
     parser.add_argument("--compiler", type=Path, default=Path(
         os.environ.get("WINDIR", r"C:\Windows")) /
         "Microsoft.NET/Framework64/v4.0.30319/csc.exe")

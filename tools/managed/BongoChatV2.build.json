@@ -2,11 +2,11 @@
   "files": {
     "source": {
       "path": "tools/managed/BongoChat.cs",
-      "sha256": "be1df19131a841459b2dee354596fbeb22e7e2db30b809c8811d4615d594ffb4"
+      "sha256": "ca1c270356cedb350e175612956cf5175f94f8c95b200e5622eee172b540c6ac"
     },
     "assembly": {
-      "path": "tools/managed/BongoChat.dll",
-      "sha256": "cd57ef6fbe6a99d812c4309384d2f5250ed353ba60728eb96b0539c3a177c444"
+      "path": "tools/managed/BongoChatV2.dll",
+      "sha256": "536e4b146a55cd8e490a5fc307c6a9973b71fc2aa35cb2690a60a2476bda6631"
     }
   },
   "references": [
@@ -24,7 +24,7 @@
     },
     {
       "path": "<BongoCat_Managed>/Heathen.Steamworks.dll",
-      "sha256": "e879d72caf1e12cd76b4eeb84a4d99362a0eb07da3a27ccc11fea486f4dd8fa0"
+      "sha256": "1725e0a44ce695c28827c437310aa38963d2191d06f4223e828f950cda5cd98e"
     },
     {
       "path": "<BongoCat_Managed>/com.rlabrecque.steamworks.net.dll",
@@ -42,7 +42,7 @@
     "/langversion:5",
     "/nostdlib+",
     "/define:BONGO_STRIPPED_CORELIB",
-    "/out:tools/managed/BongoChat.dll",
+    "/out:tools/managed/BongoChatV2.dll",
     "/reference:<BongoCat_Managed>/mscorlib.dll",
     "/reference:<BongoCat_Managed>/UnityEngine.CoreModule.dll",
     "/reference:<BongoCat_Managed>/UnityEngine.JSONSerializeModule.dll",

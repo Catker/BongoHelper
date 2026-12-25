@@ -1,15 +1,15 @@
 {
-  "version": "1.4.0",
+  "version": "1.4.1",
   "game_access": false,
   "executables": [
     {
-      "file": "bongo-auto-v1.4.0.exe",
-      "bytes": 12568259,
-      "sha256": "4d1d7e30679624fb012d13b0a98962e8b8d76083b1d29d80995a2698d858fcea",
+      "file": "bongo-auto-v1.4.1.exe",
+      "bytes": 12572540,
+      "sha256": "e93fdd14e52214f917c6aa5e98ccfc8dab22c3cb55518452ccddeb8c20b39560",
       "windows_version": [
         1,
         4,
-        0,
+        1,
         0
       ],
       "code_matches_source": [
@@ -33,13 +33,13 @@
       "cli_version_and_help": "passed"
     },
     {
-      "file": "bongo-gui-v1.4.0.exe",
-      "bytes": 15932695,
-      "sha256": "cf58fddca0406ba8cb171d982b987361fa178523615428f9eafef245cd82c7ff",
+      "file": "bongo-gui-v1.4.1.exe",
+      "bytes": 15937174,
+      "sha256": "994955fdcde1714a13e996893f6ffe9411c2371100821c2de9dda3cad44d6eb2",
       "windows_version": [
         1,
         4,
-        0,
+        1,
         0
       ],
       "code_matches_source": [

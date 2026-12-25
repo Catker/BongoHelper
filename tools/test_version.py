@@ -59,8 +59,8 @@ def isolated_cli(filename):
 
 class VersionTests(unittest.TestCase):
     def test_release_and_windows_version_match(self):
-        self.assertEqual(V.__version__, "1.4.0")
-        self.assertEqual(V.VERSION_INFO, (1, 4, 0, 0))
+        self.assertEqual(V.__version__, "1.4.1")
+        self.assertEqual(V.VERSION_INFO, (1, 4, 1, 0))
         self.assertEqual(".".join(map(str, V.VERSION_INFO[:3])), V.__version__)
         self.assertTrue(all(type(part) is int for part in V.VERSION_INFO))
 
@@ -197,7 +197,7 @@ class BuildVersionTests(unittest.TestCase):
                                      for name in ("BongoMatchmaking.dll",
                                                   "BongoExchangeV5.dll",
                                                   "BongoArrange.dll",
-                                                  "BongoChat.dll",
+                                                  "BongoChatV2.dll",
                                                   "BongoConsumable.dll",
                                                   "BongoPawPass.dll")]
                     if key == "gui":
